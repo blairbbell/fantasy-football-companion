@@ -7,6 +7,7 @@
 #   scripts/weekly.sh sunday-plan  -> preview of the Sunday path (no writes, no notifications)
 #   scripts/weekly.sh claims       -> READ-ONLY waiver claim results (succeeded/failed); silent if nothing new
 #   scripts/weekly.sh claims-plan  -> same, print only (no notification, no state)
+#   scripts/weekly.sh autofill-plan -> dry run of the optional empty-slot autofill (no writes, no notification)
 # Example cron (local time):
 #   0 8 * * 2  /path/to/fantasy-football-companion/scripts/weekly.sh waivers
 #   0 8 * * 4  /path/to/fantasy-football-companion/scripts/weekly.sh lineups

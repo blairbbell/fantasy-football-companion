@@ -12,6 +12,9 @@ Python 3 (a Raspberry Pi works well), handles one or several leagues at once, an
   start; DOUBTFUL players are discounted; players whose game has started are never moved.
 - **Writes lineup moves only.** Every write goes through a guard that refuses anything other than a lineup-slot
   move between players already on your own roster: no adds, drops, waiver claims, trades or IR moves.
+- **Optional empty-slot autofill (off by default).** If you turn it on and a required starting slot has nobody who can
+  play (bye / OUT / IR / inactive, nobody on the bench to cover), it adds the best available player and drops the most
+  logical bench player, under strict caps, protections and its own separate guard. See [Empty-slot autofill](#empty-slot-autofill-optional-off-by-default).
 - Includes a **cross-platform weekly runner** (defaults to a read-only preview) with logs, a one-line status file,
   and an **optional, pluggable notification hook** (any command or a plain-text POST URL such as ntfy).
 
@@ -102,6 +105,9 @@ python -m tests.test_weekly                # proves the Sunday path notifies onl
 python -m tests.test_claims                # offline test of the waiver claim result logic
 python -m tests.test_ir                    # offline test of the bench IR suggestion logic
 python -m tests.test_bye                   # offline test of the bye-week heads-up logic
+python -m tests.test_autofill              # offline test of the optional empty-slot autofill (trigger, drop choice, protections, caps, guard)
+python -m ff_companion.autofill plan       # dry run: would anything need an add/drop this week? (never writes)
+python -m ff_companion.autofill plan --week 13   # preview a future week (byes!)
 python -m tests.test_cookie_watch          # offline test of the cookie expiry / auth-failure notification logic
 ```
 
@@ -115,6 +121,7 @@ python -m ff_companion.weekly sunday         # LIVE late-inactive recheck; notif
 python -m ff_companion.weekly sunday-plan    # preview of the Sunday path (no writes, no notification)
 python -m ff_companion.weekly claims         # READ-ONLY: notify which waiver claims succeeded / failed / are pending (silent if nothing new)
 python -m ff_companion.weekly claims-plan    # same, print only (no notification, nothing remembered)
+python -m ff_companion.weekly autofill-plan  # dry run of the optional empty-slot autofill (no writes, no notification)
 scripts/weekly.sh [plan|waivers|lineups|sunday|sunday-plan|claims|claims-plan]   # Linux/macOS wrapper with a run lock
 ```
 
@@ -147,6 +154,35 @@ otherwise it is just printed and logged. No ESPN writes.
 
 Logs go to `data/logs/weekly_YYYYMMDD.log` (60 days kept); `data/logs/LAST_STATUS` holds a one-line status:
 `OK`, `WARN`, `FAIL AUTH`, `FAIL GUARD` or `FAIL`.
+
+## Empty-slot autofill (optional, off by default)
+
+Everything above never adds or drops anyone. If you want the tool to handle the one case where you would otherwise start
+nobody, switch this on in `config.json` (`"autofill": {"enabled": true}`; see `config.example.json`). The `lineups` and
+`sunday` runs then call it first (before setting lineups) and `claims` calls `autofill settle`. You are notified only when it
+acts or fails. Preview any time with `python -m ff_companion.autofill plan [--week N]` or `weekly autofill-plan`.
+
+- **Trigger:** after the best-lineup logic a required starting slot (QB/RB/WR/TE/FLEX/D-ST) would be empty or held only by
+  a player on bye / no game / OUT / IR / INACTIVE / suspended, and no bench player can fill it. DOUBTFUL is not "nobody to
+  play". A slot held by a player whose game already started (locked) cannot be fixed and is ignored.
+- **Add:** the best player eligible for that slot by this week's ESPN projection (at least `min_add_proj`), with no no-start or
+  DOUBTFUL tag and a game that has not started (30 minute margin). Free agents come first (instant add). A waiver-only
+  player is claimed (bid 0) only if no free agent qualifies and the next waiver run (`waiver_process_hour` o'clock in
+  `waiver_process_tz`, on the league's waiver days) lands at least `settle_hours` before his game; otherwise it skips and tells you.
+- **Roster spot:** none is used if you have room. Otherwise an IR-eligible bench player (ESPN lists IR as eligible, status
+  OUT / IR) goes to an open IR slot instead of anyone being dropped. Otherwise it drops: bench players only, long-term out
+  (IR / suspension) first, then the lowest rest-of-season value (ESPN projection x games left, plus a small ownership bonus).
+- **Never dropped:** a player in an IR slot, anyone starting in the new lineup, the added player, a locked player, anyone
+  rostered by more than `own_pct_protect` % of ESPN leagues (default 70), anyone with unknown ownership, anyone in `protected`
+  (names or ids; a list for all leagues or `{"<league_id>": [...]}`), or a drop that would open another hole. If ESPN refuses a
+  drop (for example a commissioner's undroppable list) it tries the next candidate, at most 3 attempts.
+- **Caps:** one move per empty slot, at most `max_moves_per_team_week` (default 2) per league per week, and nothing new while an
+  autofill waiver claim is still pending. State: `data/reports/autofill_state.json`.
+- **Separate guard:** `guard_autofill_payload` accepts only one ADD (plus at most one DROP) of the planned players for your own
+  team in the current scoring period (free agent, or waiver claim with bid 0), or the one planned bench-to-IR move. The
+  lineup-only guard that protects `set_lineups` is unchanged, so lineup runs still cannot add or drop anyone.
+- **Audit:** every decision is written to `data/logs/autofill_YYYYMMDD.log`; the last report is `data/reports/autofill_<mode>_latest.json`.
+  This is your roster: review the dry run first and keep `protected` up to date.
 
 ## How it values players
 

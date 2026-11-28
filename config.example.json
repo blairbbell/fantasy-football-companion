@@ -14,6 +14,16 @@
     "injury_ros_factor": {"OUT": 0.7, "INJURY_RESERVE": 0.4, "SUSPENSION": 0.4, "INACTIVE": 0.4, "DOUBTFUL": 0.9}
   },
   "claims": {"window_hours": 30},
+  "autofill": {
+    "enabled": false,
+    "own_pct_protect": 70,
+    "max_moves_per_team_week": 2,
+    "min_add_proj": 1.0,
+    "waiver_process_hour": 3,
+    "waiver_process_tz": "America/New_York",
+    "settle_hours": 8,
+    "protected": []
+  },
   "cookie_watch": {"warn_days": 21, "repeat_days": 7},
   "notify_command": "",
   "notify_url": ""

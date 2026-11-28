@@ -7,6 +7,7 @@ if you configure one, to your notification hook. The parts are:
 - **Read-only:** `discover` (find your teams), `waivers` (pickup suggestions plus bench-IR suggestions and a bye-week heads-up; never adds/drops/claims/IR moves),
   `set_lineups plan` / `verify`.
 - **Lineup writes:** `set_lineups run` and `weekly lineups`, which apply lineup-slot moves only, through a safety guard.
+- **Optional, off by default:** `autofill` adds the best player (and drops/IR-parks the most logical bench player) only when a starting slot would otherwise be empty; turn it on with `"autofill": {"enabled": true}` in `config.json` and preview it first with `python -m ff_companion.autofill plan`.
 
 All commands below are run from the repository root folder.
 
@@ -137,6 +138,8 @@ password: keep them only in `.env` or `espn_cookies.json`, and on Linux/macOS ru
 | Test the write guard (no network, no cookies) | `python -m tests.test_guard` |
 | Test the Sunday notify decision (no network, no cookies) | `python -m tests.test_weekly` |
 | Test the claim-result logic (no network, no cookies) | `python -m tests.test_claims` |
+| Test the optional empty-slot autofill (no network, no cookies) | `python -m tests.test_autofill` |
+| Preview the optional autofill (dry run; `--week N` for a future week) | `python -m ff_companion.autofill plan` |
 | Test the cookie expiry / auth-failure notifications (no network, no cookies) | `python -m tests.test_cookie_watch` |
 | Find your football teams (read-only) | `python -m ff_companion.discover` |
 | Pickup suggestions (read-only) | `python -m ff_companion.waivers --no-push` |

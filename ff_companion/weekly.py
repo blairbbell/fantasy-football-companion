@@ -1,6 +1,6 @@
 """Cross-platform weekly runner (Windows/macOS/Linux), for cron, Task Scheduler or launchd.
 
-Usage: python -m ff_companion.weekly [plan|waivers|lineups|sunday|sunday-plan|claims|claims-plan]
+Usage: python -m ff_companion.weekly [plan|waivers|lineups|sunday|sunday-plan|claims|claims-plan|autofill-plan]
   plan         (default) read-only lineup preview: set_lineups plan. No ESPN writes, no notifications.
   waivers      read-only waiver/free-agent suggestions (never adds, drops or claims); sends the summary
                through the optional notification hook. Typical schedule: the day before waivers process.
@@ -14,6 +14,11 @@ Usage: python -m ff_companion.weekly [plan|waivers|lineups|sunday|sunday-plan|cl
   claims       READ-ONLY waiver claim results: notifies which of your claims succeeded / failed / are pending.
                Silent when there is nothing new. Run it after your league's waivers process.
   claims-plan  Same, but print only: no notification and no state written.
+  autofill-plan  Dry run of the optional empty-slot autofill (no writes, no notification): what it would add/drop.
+  (lineups and sunday first run the OPTIONAL empty-slot autofill, only when config.json has "autofill": {"enabled": true}:
+   if a required starting slot has nobody who can play (bye/OUT/IR/inactive/suspended) and no bench player can fill it, it
+   adds the best player and drops the most logical bench player, with caps and protections; notifies only when it acts or
+   fails. claims also runs `autofill settle` to report claims that landed or failed and set the lineup if one landed.)
   (claims also runs the cookie expiry check: warns ~21 days before the ESPN cookies expire, once a week.
    An ESPN 401/403 in any mode notifies once per failure streak; see ff_companion/cookie_watch.py.)
 Writes data/logs/weekly_YYYYMMDD.log and a one-line data/logs/LAST_STATUS.
@@ -29,10 +34,12 @@ from .config import CFG, ROOT
 from .notify import notify
 from . import cookie_watch
 
+AUTOFILL_ON = bool((CFG.get("autofill") or {}).get("enabled"))
+
 LOGDIR = CFG["data_dir"] / "logs"
 REPORTS = CFG["data_dir"] / "reports"
 TITLE = "Fantasy football"
-MODES = ("plan", "waivers", "lineups", "sunday", "sunday-plan", "claims", "claims-plan")
+MODES = ("plan", "waivers", "lineups", "sunday", "sunday-plan", "claims", "claims-plan", "autofill-plan")
 
 
 def _load_report(name):
@@ -113,7 +120,7 @@ def main():
     log = LOGDIR / f"weekly_{datetime.now():%Y%m%d}.log"
     status_file = LOGDIR / "LAST_STATUS"
     ts = lambda: datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
-    notify_on_fault = mode not in ("plan", "sunday-plan", "claims-plan")
+    notify_on_fault = mode not in ("plan", "sunday-plan", "claims-plan", "autofill-plan")
 
     def write(msg):
         with log.open("a", encoding="utf-8") as f:
@@ -129,7 +136,7 @@ def main():
             write(f"notify: {notify(TITLE, msg[:900])}")
         sys.exit(code)
 
-    def step(label, *args):
+    def step(label, *args, fatal=True):
         write(f"--- {ts()} {label}: {' '.join(args)}")
         try:
             p = subprocess.run([sys.executable, "-m", *args], cwd=ROOT, capture_output=True, text=True, timeout=1200)
@@ -142,7 +149,11 @@ def main():
             status(f"FAIL AUTH ({label}): ESPN sign-in expired - refresh espn_s2/SWID (see README). Log: {log}", 2, push=notify_on_fault)
         if "GUARD REFUSED" in out:
             status(f"FAIL GUARD ({label}): lineup-only guard refused a payload; nothing was sent for it. Log: {log}", 3, push=notify_on_fault)
-        if rc != 0:
+        if "AUTOFILL REFUSED" in out:
+            write("autofill guard refused a move; nothing was sent for it (lineups continue)")
+        if rc != 0 and not fatal:
+            write(f"{label} failed (exit={rc}); continuing")
+        elif rc != 0:
             status(f"FAIL ({label}) exit={rc}. Log: {log}", 1, push=notify_on_fault)
         return out
 
@@ -166,8 +177,19 @@ def main():
         if mode == "claims":
             cookie_watch.ok()
             cookie_watch.check()
+            if AUTOFILL_ON:
+                # autofill waiver claims: report landed/failed; if one landed, set the lineup (lineup-only guard)
+                if "NEEDS_LINEUP=1" in step("autofill settle", "ff_companion.autofill", "settle", fatal=False):
+                    step("set_lineups run", "ff_companion.set_lineups", "run")
+                    step("set_lineups verify", "ff_companion.set_lineups", "verify")
+                    write(f"notify: {notify('Lineup after autofill claim', lineup_summary()[:900])}")
         status(f"OK {mode}", 0)
+    elif mode == "autofill-plan":
+        step("autofill plan", "ff_companion.autofill", "plan")
+        status("OK autofill-plan", 0)
     elif mode == "lineups":
+        if AUTOFILL_ON:
+            step("autofill run", "ff_companion.autofill", "run", fatal=False)   # narrow add/drop for an unfillable slot; notifies itself
         run_out = step("set_lineups run", "ff_companion.set_lineups", "run")
         ver_out = step("set_lineups verify", "ff_companion.set_lineups", "verify")
         msg = lineup_summary()
@@ -178,6 +200,8 @@ def main():
     else:
         # sunday / sunday-plan
         dry = mode == "sunday-plan"
+        if AUTOFILL_ON:
+            step("autofill plan" if dry else "autofill run", "ff_companion.autofill", "plan" if dry else "run", fatal=False)
         if dry:
             run_out = step("set_lineups plan", "ff_companion.set_lineups", "plan")
             report_name = "lineup_plan_latest.json"
