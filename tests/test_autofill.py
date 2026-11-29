@@ -208,6 +208,45 @@ check("exec: IR move fails -> stop, nothing added or dropped", (ok, len(f.posts)
 w = dict(te_best_waiver); ok, msg, f, st = run_exec(rf, fas(w), [(200, "{}")], days=("SATURDAY",))
 check("exec: waiver-only add -> WAIVER claim bidAmount 0, pending", (ok, f.posts[0]["type"], f.posts[0]["bidAmount"], len(st["pending"])), (True, "WAIVER", 0, 1))
 
+# ---- Tuesday look-ahead path
+check("upcoming week: ESPN already rolled over -> same week", af.upcoming_week(13, 17, False), 13)
+check("upcoming week: current week started -> next week", af.upcoming_week(12, 17, True), 13)
+check("upcoming week: final week never advances", af.upcoming_week(17, 17, True), 17)
+check("move counter key is shared by Thu/Sun/Tue for a league+week", af.move_key(5, 13), "5|13")
+r = base_roster(); r[5]["pro"] = 2
+pl = plan(r, fas(te_good), cfg=CFG)
+check("look-ahead plan explains why the slot is empty", pl["actions"][0]["because"], ["TE6 (bye)"])
+r = base_roster(); r[5]["inj"] = "OUT"
+check("because: injury tag named", plan(r, fas(te_good))["actions"][0]["because"], ["TE6 (out)"])
+# no IR move for a future-period lookahead (ESPN forbids it): falls back to a drop
+pl = af.plan_team(ri, SLOTS, WEEK, FINAL, SCHED, fas(te_good), CFG, NOW, 0, set(), ["WEDNESDAY"], allow_ir=False)
+check("look-ahead in a not-yet-rolled period: no IR move, drops instead", (pl["actions"][0]["ir"], bool(pl["actions"][0]["drops"])), (None, True))
+# players locked in the still-current period are never drop candidates
+rt = [dict(p) for p in rf]; [p.update(txLocked=True) for p in rt if p["id"] == 12]
+check("txLocked (locked in current period) never dropped", 12 in [d["p"]["id"] for d in plan(rt, fas(te_good))["actions"][0]["drops"]], False)
+# guard: look-ahead target period allowed only when the look-ahead path passes it
+def gres(pl_, week=WEEK, target=None, m=meta, ros_=roster, locked=()):
+    try: af.guard_autofill_payload(pl_, T, ros_, week, m, set(locked), target); return True
+    except af.AutofillRefused: return False
+nxt = {**base, "scoringPeriodId": WEEK + 1, "items": [A(101), D(12)]}
+check("guard: upcoming-period ADD/DROP refused without the look-ahead target", gres(nxt), False)
+check("guard: upcoming-period ADD/DROP accepted when it is the look-ahead target", gres(nxt, target=WEEK + 1), True)
+check("guard: any other period refused even with a target", gres({**nxt, "scoringPeriodId": WEEK + 2}, target=WEEK + 1), False)
+check("guard: look-ahead waiver claim (bid 0) accepted", gres({**nxt, "type": "WAIVER", "bidAmount": 0}, target=WEEK + 1), True)
+check("guard: look-ahead still refuses a protected/starter drop", gres({**nxt, "items": [A(101), D(2)]}, target=WEEK + 1), False)
+irm = {**meta, "ir": 9, "no_drop": True}
+irp = {**base, "scoringPeriodId": WEEK + 1, "type": "ROSTER", "items": [{"playerId": 9, "type": "LINEUP", "fromLineupSlotId": 20, "toLineupSlotId": 21}]}
+check("guard: IR move in the upcoming (future) period refused", gres(irp, target=WEEK + 1, m=irm, ros_=rr), False)
+check("guard: IR move in the current period still accepted", gres({**irp, "scoringPeriodId": WEEK}, target=WEEK + 1, m=irm, ros_=rr), True)
+# execute_action: transactions stamped with the CURRENT period while planning for the upcoming one
+ok, msg, f, st = run_exec(rf, fas(dict(te_good)), [(200, "{}")])
+f2 = FakeESPN([dict(p) for p in rf], [(200, "{}")]); af.post_tx, af.team_roster = f2.post_tx, f2.team_roster
+for p in rf: p["next"] = fc.eff_proj(p, WEEK, SCHED); p["ros"] = 10.0
+cand = dict(te_good); cand["next"] = fc.eff_proj(cand, WEEK, SCHED)
+pl = plan(rf, fas(cand))
+ok, msg = af.execute_action(None, {"leagueId": 1, "teamId": T, "league": "L", "team": "T"}, WEEK, FINAL, SCHED, pl["actions"][0], rf, SLOTS, CFG, set(), NOW, ["WEDNESDAY"], {"pending": [], "moves": {}}, [], tx_week=WEEK - 1)
+check("look-ahead exec: roster planned for week N, POST stamped with the current period (N-1), guard OK", (ok, f2.posts[0]["scoringPeriodId"]), (True, WEEK - 1))
+
 # ---- the lineup-only guard must still refuse adds/drops (unchanged)
 try:
     fc.guard_lineup_payload({**base, "items": [A(101), D(12)]}, T, roster, SLOTS, set()); check("lineup guard still refuses add/drop", "accepted", "refused")

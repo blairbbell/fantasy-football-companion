@@ -140,6 +140,7 @@ password: keep them only in `.env` or `espn_cookies.json`, and on Linux/macOS ru
 | Test the claim-result logic (no network, no cookies) | `python -m tests.test_claims` |
 | Test the optional empty-slot autofill (no network, no cookies) | `python -m tests.test_autofill` |
 | Preview the optional autofill (dry run; `--week N` for a future week) | `python -m ff_companion.autofill plan` |
+| Preview the autofill look-ahead for the upcoming week (dry run) | `python -m ff_companion.weekly lookahead-plan` |
 | Test the cookie expiry / auth-failure notifications (no network, no cookies) | `python -m tests.test_cookie_watch` |
 | Find your football teams (read-only) | `python -m ff_companion.discover` |
 | Pickup suggestions (read-only) | `python -m ff_companion.waivers --no-push` |

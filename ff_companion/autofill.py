@@ -2,7 +2,7 @@
 
 WHEN IT ACTS: only if, after the best-lineup logic, a required starting slot (QB/RB/WR/TE/FLEX/D/ST) would be empty or
 held only by a player who is on bye / has no game / is OUT / IR / SUSPENDED / INACTIVE, and no bench player can fill it.
-WHAT IT DOES: adds the best available player for that slot (by this week's ESPN projection, game not started), and if the
+WHAT IT DOES: adds the best available player for that slot (by that week's ESPN projection, game not started), and if the
 roster is full either moves an IR-eligible bench player to an open IR slot or drops the lowest-value bench player.
 SAFETY: its own guard (guard_autofill_payload) allows ONLY: one ADD (+ at most one DROP) of the planned players, or one
 bench->IR move; never a starter, IR-slot player, protected / high-ownership / locked player; never a trade. Max moves per
@@ -10,6 +10,9 @@ team per week (default 2). The lineup-only guard in espn_common.py is untouched;
 
 Usage:  python -m ff_companion.autofill plan [--week N]   dry run (no writes, no notification); --week previews a future week
         python -m ff_companion.autofill run               current week; executes allowed moves, notifies per move/failure
+        python -m ff_companion.autofill run --lookahead   look-ahead (e.g. Tuesday): same logic for the UPCOMING week (the one
+                                                          whose lineup is next); shares the per-league per-week move cap
+        python -m ff_companion.autofill plan --lookahead  dry run of the look-ahead
         python -m ff_companion.autofill settle            after a waiver claim: report/clear pending claims; prints NEEDS_LINEUP=1 if one landed
 Config: config.json -> "autofill": {enabled, own_pct_protect, max_moves_per_team_week, min_add_proj, waiver_process_hour,
         waiver_process_tz, settle_hours, protected: ["Player Name" | playerId, ...] or {"<league_id>": [...]}}"""
@@ -18,8 +21,8 @@ from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 from .config import CFG
 from .espn_common import (LOGDIR, REPORTS, SEASON, GAME, WRITES, SLOTNAME, BENCH, IR, NO_START, session, get, league,
-                          league_url, load_leagues, team_roster, pro_schedule, eff_proj, ros_ppg, is_locked, optimize,
-                          active_slots, notify, now_str, log_to, ensure_dirs)
+                          league_url, load_leagues, team_roster, pro_schedule, week_started, eff_proj, ros_ppg, is_locked,
+                          optimize, active_slots, notify, now_str, log_to, ensure_dirs)
 from .waivers import games_left, INJ_FACTOR, free_agents
 
 STATE = REPORTS / "autofill_state.json"
@@ -63,6 +66,14 @@ def analyse_lineup(roster, slots, week, sched, now_ms):
         if c - good - stuck > 0: deficits[sl] = c - good - stuck
     return desired, deficits, locked, w
 
+def move_key(league_id, week):
+    """Per-league per-week move counter key, shared by the Thursday, Sunday and Tuesday look-ahead runs."""
+    return f"{league_id}|{week}"
+
+def upcoming_week(current, final, current_started):
+    """The week whose lineup is next: `current` once ESPN has rolled over (normal by Tuesday 8 AM), else current + 1."""
+    return current + 1 if (current_started and current < final) else current
+
 def game_start(p, week, sched):
     g = sched.get(p["pro"], {}).get("games", {}).get(week) or []
     return min(g) if g else None
@@ -89,6 +100,11 @@ def is_protected(p, protected_names, cfg):
 
 def ros_value(p, week, final, sched):
     return ros_ppg(p["raw"]) * INJ_FACTOR.get(p["inj"], 1.0) * games_left(p["pro"], sched, week, final)
+
+def why_out(p, week, sched):
+    """Short reason a player can't play in `week`: bye, no game, or his injury tag."""
+    if p["inj"] in NO_START: return p["inj"].replace("INJURY_RESERVE", "IR").lower()
+    return "bye" if sched.get(p["pro"], {}).get("bye") == week else "no game"
 
 def pick_add(slot, fas, roster_ids, week, sched, now_ms, days, cfg):
     """Best add for a missing slot: free agents first (instant), waiver claims only when no free agent qualifies
@@ -130,7 +146,7 @@ def drop_candidates(roster, add, slots, week, final, sched, now_ms, protected_na
     desired, after, locked, _ = analyse_lineup(sim, slots, week, sched, now_ms)
     out = []
     for p in roster:
-        if p["slot"] != BENCH or desired[p["id"]] != BENCH or p["id"] in locked or p["id"] == add["id"]: continue
+        if p["slot"] != BENCH or desired[p["id"]] != BENCH or p["id"] in locked or p.get("txLocked") or p["id"] == add["id"]: continue
         if is_protected(p, protected_names, cfg): continue
         _, d2, _, _ = analyse_lineup([q for q in sim if q["id"] != p["id"]], slots, week, sched, now_ms)
         if sum(d2.values()) > sum(after.values()): continue
@@ -141,7 +157,7 @@ def drop_candidates(roster, add, slots, week, final, sched, now_ms, protected_na
     out.sort(key=lambda d: (d["tier"], d["value"]))
     return out
 
-def plan_team(roster, slots, week, final, sched, fas_for, cfg, now_ms, moves_used, protected_names, waiver_days=None):
+def plan_team(roster, slots, week, final, sched, fas_for, cfg, now_ms, moves_used, protected_names, waiver_days=None, allow_ir=True):
     """Decide up to (cap - moves_used) moves. fas_for(slot)->enriched free-agent rows. Pure apart from fas_for."""
     roster = [dict(p) for p in roster]; actions, notes, skipped = [], [], set()
     cap = max(0, int(cfg["max_moves_per_team_week"]) - moves_used)
@@ -158,11 +174,12 @@ def plan_team(roster, slots, week, final, sched, fas_for, cfg, now_ms, moves_use
         add, kind = pick_add(sl, fas_for(sl), {p["id"] for p in roster}, week, sched, now_ms, waiver_days, cfg)
         if add is None:
             notes.append(f"{SLOTNAME.get(sl, sl)}: {kind}"); skipped.add(sl); continue
-        act = {"slot": sl, "add": add, "kind": kind, "ir": None, "drops": [], "no_drop": False}
+        because = [f"{p['name']} ({why_out(p, week, sched)})" for p in roster if desired.get(p["id"]) == sl and not avail(p, week, sched) and p["slot"] != IR]
+        act = {"slot": sl, "add": add, "kind": kind, "ir": None, "drops": [], "no_drop": False, "because": because}
         if not roster_full(roster, slots):
             act["no_drop"] = True
         else:
-            ir = pick_ir(roster, slots, week, sched, now_ms)
+            ir = pick_ir(roster, slots, week, sched, now_ms) if allow_ir else None
             if ir: act["ir"] = ir
             else:
                 act["drops"] = drop_candidates(roster, add, slots, week, final, sched, now_ms, protected_names, cfg)
@@ -180,7 +197,7 @@ def plan_team(roster, slots, week, final, sched, fas_for, cfg, now_ms, moves_use
 class AutofillRefused(Exception):
     pass
 
-def guard_autofill_payload(payload, team_id, roster, week, plan, locked):
+def guard_autofill_payload(payload, team_id, roster, week, plan, locked, target_week=None):
     """Raise AutofillRefused unless payload is exactly part of the planned action `plan` ({"add": id, "drops": {ids},
     "ir": id|None, "no_drop": bool, "never_drop": {ids}}): one ADD (+<=1 planned DROP) for own team, or the one planned
     bench->IR move. Anything else (trades, extra items, other players, locked/IR/starter drops) is refused."""
@@ -191,12 +208,16 @@ def guard_autofill_payload(payload, team_id, roster, week, plan, locked):
     if payload.get("teamId") != team_id: no("teamId is not own team")
     if payload.get("isLeagueManager") not in (False, None): no("isLeagueManager must be False")
     if payload.get("executionType") != "EXECUTE": no("executionType must be EXECUTE")
-    if payload.get("scoringPeriodId") != week or not isinstance(week, int): no("must be the current scoring period")
+    # `week` = the current scoring period. `target_week` is passed ONLY by the Tuesday look-ahead path and additionally
+    # allows an ADD/DROP transaction stamped with that one upcoming period; nothing else is ever accepted.
+    allowed_periods = {week} | ({target_week} if target_week is not None else set())
+    if not isinstance(week, int) or payload.get("scoringPeriodId") not in allowed_periods: no("scoringPeriodId is not the current period (or the look-ahead target)")
     cur = {p["id"]: p for p in roster}; items = payload.get("items")
     if not isinstance(items, list) or not items: no("no items")
     typ = payload.get("type")
     if typ == "ROSTER":
         if plan.get("ir") is None or len(items) != 1: no("IR move not planned")
+        if payload.get("scoringPeriodId") != week: no("IR moves are only allowed in the current period")
         it = items[0]
         if set(it) - {"playerId", "type", "fromLineupSlotId", "toLineupSlotId"}: no("unexpected IR item keys")
         pid = it.get("playerId")
@@ -264,18 +285,21 @@ def plan_meta(act, roster, slots, desired_after):
     return {"add": act["add"]["id"], "drops": {d["p"]["id"] for d in act["drops"]}, "ir": act["ir"]["id"] if act["ir"] else None,
             "no_drop": act["no_drop"] or bool(act["ir"]), "never_drop": never}
 
-def execute_action(s, L, week, final, sched, act, roster, slots, cfg, protected_names, now_ms, days, state, lines):
+def execute_action(s, L, week, final, sched, act, roster, slots, cfg, protected_names, now_ms, days, state, lines, tx_week=None):
     """Run one planned action through the autofill guard. Returns (ok, summary)."""
     lid, T = L["leagueId"], L["teamId"]
+    tx = tx_week if tx_week is not None else week          # period stamped on transactions (current period)
+    tgt = week if week != tx else None                      # look-ahead target, only when it differs from the current period
     sim = roster + [{**act["add"], "slot": BENCH}]
     desired_after, _, locked, _ = analyse_lineup(sim, slots, week, sched, now_ms)
+    locked = locked | {p["id"] for p in roster if p.get("txLocked")}
     meta = plan_meta(act, roster, slots, desired_after)
     why_drop = None
     if act["ir"]:
         ip = act["ir"]
-        pl = {"isLeagueManager": False, "teamId": T, "type": "ROSTER", "scoringPeriodId": week, "executionType": "EXECUTE",
+        pl = {"isLeagueManager": False, "teamId": T, "type": "ROSTER", "scoringPeriodId": tx, "executionType": "EXECUTE",
               "items": [{"playerId": ip["id"], "type": "LINEUP", "fromLineupSlotId": BENCH, "toLineupSlotId": IR}]}
-        guard_autofill_payload(pl, T, roster, week, meta, locked)
+        guard_autofill_payload(pl, T, roster, tx, meta, locked, tgt)
         code, body = post_tx(s, lid, pl); lines.append(f"  IR move {ip['name']}: POST {code} {body}")
         time.sleep(2)
         _, ros2 = team_roster(s, lid, T, week)
@@ -286,9 +310,9 @@ def execute_action(s, L, week, final, sched, act, roster, slots, cfg, protected_
     kind, last = act["kind"], ""
     for drop in attempts:
         a = {**act, "kind": kind}
-        pl = build_payloads(L, week, a, drop)
+        pl = build_payloads(L, tx, a, drop)
         guard_autofill_payload(pl, T, roster if not act["ir"] else [{**p, "slot": IR} if p["id"] == act["ir"]["id"] else p for p in roster],
-                               week, meta, locked)
+                               tx, meta, locked, tgt)
         code, body = post_tx(s, lid, pl); last = f"{pl['type']} {code} {body}"
         lines.append(f"  {desc(act['add'])}" + (f" / drop {drop['p']['name']}" if drop else "") + f": {last}")
         if code in (200, 201):
@@ -301,8 +325,8 @@ def execute_action(s, L, week, final, sched, act, roster, slots, cfg, protected_
             return True, f"waiver claim placed for {desc(act['add'])}" + (f", dropping {desc(drop['p'])} if it clears" if drop else "") + " (lineup is set after it processes)"
         if kind == "FA" and code == 409 and "free agent" in body.lower() and claim_in_time(act["add"], week, sched, now_ms, days, cfg):
             kind = "WAIVER"
-            a = {**act, "kind": kind}; pl = build_payloads(L, week, a, drop)
-            guard_autofill_payload(pl, T, roster, week, meta, locked)
+            a = {**act, "kind": kind}; pl = build_payloads(L, tx, a, drop)
+            guard_autofill_payload(pl, T, roster, tx, meta, locked, tgt)
             code, body = post_tx(s, lid, pl); last = f"WAIVER(fallback) {code} {body}"; lines.append(f"  {last}")
             if code in (200, 201):
                 state["pending"].append({"lid": lid, "tid": T, "week": week, "add": act["add"]["id"], "add_name": act["add"]["name"],
@@ -342,7 +366,7 @@ def fmt_plan(P, week):
     out = []
     for a in P["actions"]:
         d = a["drops"][0] if a["drops"] else None
-        line = f"  ADD {desc(a['add'])} [{a['kind']}] proj {a['add']['next']:.1f} wk{week}, {a['add'].get('own') or 0:.0f}% owned for {SLOTNAME.get(a['slot'], a['slot'])}"
+        line = (f"  {SLOTNAME.get(a['slot'], a['slot'])} empty because " + "; ".join(a.get("because") or ["no eligible player"]) + "\n") + f"  ADD {desc(a['add'])} [{a['kind']}] proj {a['add']['next']:.1f} wk{week}, {a['add'].get('own') or 0:.0f}% owned for {SLOTNAME.get(a['slot'], a['slot'])}"
         if a["ir"]: line += f" | first move {a['ir']['name']} to IR (open slot)"
         elif d: line += f" | DROP {desc(d['p'])} ({d['why']}, value {d['value']}, {d['p'].get('own') or 0:.0f}% owned)"
         else: line += " | open roster spot, no drop needed"
@@ -362,19 +386,29 @@ def main():
     s = session()
     if mode == "settle": return settle(s)
     week_arg = int(sys.argv[sys.argv.index("--week") + 1]) if "--week" in sys.argv else None
-    sched = pro_schedule(s); st = load_state(); report = {"mode": mode, "time": now_str(), "teams": []}
+    lookahead = "--lookahead" in sys.argv                    # Tuesday look-ahead: target the UPCOMING week's lineup
+    tag = ("lookahead-" if lookahead else "") + mode
+    sched = pro_schedule(s); st = load_state(); report = {"mode": tag, "time": now_str(), "teams": []}
     now_ms = int(time.time() * 1000)
     for L in raw["leagues"]:
         lines = []; entry = {"league": L["league"], "team": L["team"]}
         try:
             stat = league(s, L["leagueId"], ["mStatus"])["status"]; current, final = stat["latestScoringPeriod"], stat["finalScoringPeriod"]
-            week = week_arg or current; live = (mode == "run" and week == current)
+            # upcoming week = the one whose lineup is next: normally ESPN has already rolled `current` over by Tuesday 8 AM
+            # (upcoming == current); if it has not, it is current + 1. Transactions are always stamped with `current`.
+            upcoming = upcoming_week(current, final, week_started(sched, current))
+            week = week_arg or (upcoming if lookahead else current)
+            live = (mode == "run" and not week_arg and week == (upcoming if lookahead else current))
             j, ros = team_roster(s, L["leagueId"], L["teamId"], week)
+            if week != current:    # players locked in the still-current period can't be dropped yet: never choose them
+                _, now_ros = team_roster(s, L["leagueId"], L["teamId"], current)
+                tl = {p["id"] for p in now_ros if p["lineupLocked"]}
+                for p in ros: p["txLocked"] = p["id"] in tl
             slots = j["settings"]["rosterSettings"]["lineupSlotCounts"]
             days = (j["settings"].get("acquisitionSettings") or {}).get("waiverProcessDays")
-            key = f"{L['leagueId']}|{week}"; used = st["moves"].get(key, 0)
+            key = move_key(L["leagueId"], week); used = st["moves"].get(key, 0)
             prot = protected_for(cfg, L["leagueId"])
-            log(f"== {now_str()} autofill {mode} | {L['league']} / {L['team']} | week {week} (current {current}) | moves used {used}/{cfg['max_moves_per_team_week']}")
+            log(f"== {now_str()} autofill {tag} | {L['league']} / {L['team']} | week {week} (current {current}) | moves used {used}/{cfg['max_moves_per_team_week']}")
             if any(p["lid"] == L["leagueId"] and p["week"] == week for p in st["pending"]) and not week_arg:
                 log("  a waiver claim from autofill is still pending for this week; waiting for it"); entry["status"] = "pending"; report["teams"].append(entry); continue
             for p in ros: enrich(p, week, final, sched)
@@ -386,7 +420,7 @@ def main():
                 if slot not in cache:
                     cache[slot] = [enrich(p, week, final, sched) for p in free_agents(s, L["leagueId"], week, [slot])]
                 return cache[slot]
-            P = plan_team(ros, slots, week, final, sched, fas_for, cfg, now_ms, used, prot, days)
+            P = plan_team(ros, slots, week, final, sched, fas_for, cfg, now_ms, used, prot, days, allow_ir=(week == current))
             desired, deficits, locked, w = analyse_lineup(ros, slots, week, sched, now_ms)
             starters = ", ".join(f"{SLOTNAME[desired[p['id']]]}:{p['name']}{'' if avail(p, week, sched) else '(NO GAME/OUT)'}" for p in sorted(movable, key=lambda p: desired[p["id"]]) if desired[p["id"]] != BENCH)
             lines.append(f"  lineup: {starters}")
@@ -400,20 +434,24 @@ def main():
             if live and P["actions"]:
                 ok_n = 0
                 for a in P["actions"]:
-                    ok, summary = execute_action(s, L, week, final, sched, a, ros, slots, cfg, prot, now_ms, days, st, lines)
+                    ok, summary = execute_action(s, L, week, final, sched, a, ros, slots, cfg, prot, now_ms, days, st, lines, tx_week=current)
                     lines.append(f"  RESULT {'OK' if ok else 'FAIL'}: {summary}")
-                    pushes.append(("" if ok else "FAILED: ") + f"{SLOTNAME.get(a['slot'], a['slot'])} was empty - " + summary)
+                    pushes.append(("" if ok else "FAILED: ") + f"{SLOTNAME.get(a['slot'], a['slot'])} {'will be' if lookahead else 'was'} empty"
+                                  + (f" ({'; '.join(a['because'])})" if a.get("because") else "") + " - " + summary)
                     if ok: ok_n += 1; st["moves"][key] = st["moves"].get(key, 0) + 1; save_state(st, current)
                     else: break
                     time.sleep(2); _, ros = team_roster(s, L["leagueId"], L["teamId"], week)
                     for p in ros: enrich(p, week, final, sched); p["ros"] = round(ros_value(p, week, final, sched), 1)
+                    if week != current:
+                        _, now_ros = team_roster(s, L["leagueId"], L["teamId"], current); tl = {p["id"] for p in now_ros if p["lineupLocked"]}
+                        for p in ros: p["txLocked"] = p["id"] in tl
                 entry["status"] = "ok" if ok_n == len(P["actions"]) else "fail"
             else:
                 entry["status"] = "planned" if P["actions"] else ("none" if not P["notes"] else "stuck")
             if live and P["notes"] and not P["actions"]: pushes.append("could not fix an empty slot: " + "; ".join(P["notes"])[:300])
             elif live and P["notes"]: pushes.append("note: " + "; ".join(P["notes"])[:200])
             if pushes and live:
-                log("  push: " + str(notify(f"Autofill: {L['team']}", f"wk{week}: " + " | ".join(pushes)[:900])))
+                log("  push: " + str(notify(f"Autofill: {L['team']}", f"wk{week}{' look-ahead' if lookahead else ''}: " + " | ".join(pushes)[:900])))
         except AutofillRefused as e:
             lines.append(f"  {e}"); entry["status"] = "refused"
             if mode == "run": notify("Fantasy football autofill", f"{L['team']}: autofill guard refused a move; nothing sent. {str(e)[:150]}")
@@ -425,8 +463,8 @@ def main():
         for ln in lines: log(ln)
         report["teams"].append(entry)
     save_state(st, None)
-    (REPORTS / f"autofill_{mode}_latest.json").write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
-    log("DONE autofill " + mode + " " + " ".join(f"{t.get('status')}" for t in report["teams"]))
+    (REPORTS / f"autofill_{tag}_latest.json").write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
+    log("DONE autofill " + tag + " " + " ".join(f"{t.get('status')}" for t in report["teams"]))
 
 if __name__ == "__main__":
     main()

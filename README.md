@@ -108,6 +108,7 @@ python -m tests.test_bye                   # offline test of the bye-week heads-
 python -m tests.test_autofill              # offline test of the optional empty-slot autofill (trigger, drop choice, protections, caps, guard)
 python -m ff_companion.autofill plan       # dry run: would anything need an add/drop this week? (never writes)
 python -m ff_companion.autofill plan --week 13   # preview a future week (byes!)
+python -m ff_companion.autofill plan --lookahead # preview the upcoming week's lineup (what the waivers run would fix)
 python -m tests.test_cookie_watch          # offline test of the cookie expiry / auth-failure notification logic
 ```
 
@@ -181,6 +182,14 @@ acts or fails. Preview any time with `python -m ff_companion.autofill plan [--we
 - **Separate guard:** `guard_autofill_payload` accepts only one ADD (plus at most one DROP) of the planned players for your own
   team in the current scoring period (free agent, or waiver claim with bid 0), or the one planned bench-to-IR move. The
   lineup-only guard that protects `set_lineups` is unchanged, so lineup runs still cannot add or drop anyone.
+- **Look-ahead (upcoming week):** the `waivers` run (schedule it the day before waivers process, e.g. Tuesday morning) also runs
+  `python -m ff_companion.autofill run --lookahead` right after the suggestions and bye heads-up. It applies the same logic to the
+  week whose lineup is next, so a bye or injury hole is fixed before the week starts rather than on game day. It shares the per-league
+  per-week move cap with the Thursday/Sunday runs (so it never double-adds), claims a waiver-only player if that is all ESPN
+  allows (the `claims` run reports the result and sets the lineup once it lands), and if a claim fails the later lineup run
+  retries with the normal logic. Transactions are stamped with the current scoring period; the separate guard allows the
+  upcoming period only for this path, and IR moves only in the current period. Preview: `python -m ff_companion.autofill plan --lookahead`
+  or `python -m ff_companion.weekly lookahead-plan`.
 - **Audit:** every decision is written to `data/logs/autofill_YYYYMMDD.log`; the last report is `data/reports/autofill_<mode>_latest.json`.
   This is your roster: review the dry run first and keep `protected` up to date.
 

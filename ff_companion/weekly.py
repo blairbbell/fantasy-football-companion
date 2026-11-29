@@ -1,6 +1,6 @@
 """Cross-platform weekly runner (Windows/macOS/Linux), for cron, Task Scheduler or launchd.
 
-Usage: python -m ff_companion.weekly [plan|waivers|lineups|sunday|sunday-plan|claims|claims-plan|autofill-plan]
+Usage: python -m ff_companion.weekly [plan|waivers|lineups|sunday|sunday-plan|claims|claims-plan|autofill-plan|lookahead-plan]
   plan         (default) read-only lineup preview: set_lineups plan. No ESPN writes, no notifications.
   waivers      read-only waiver/free-agent suggestions (never adds, drops or claims); sends the summary
                through the optional notification hook. Typical schedule: the day before waivers process.
@@ -15,6 +15,9 @@ Usage: python -m ff_companion.weekly [plan|waivers|lineups|sunday|sunday-plan|cl
                Silent when there is nothing new. Run it after your league's waivers process.
   claims-plan  Same, but print only: no notification and no state written.
   autofill-plan  Dry run of the optional empty-slot autofill (no writes, no notification): what it would add/drop.
+  lookahead-plan Dry run of the autofill look-ahead for the UPCOMING week (what `waivers` would do after its suggestions).
+  (waivers also runs the OPTIONAL look-ahead, only when "autofill": {"enabled": true}: after the suggestions and bye heads-up it
+   checks the UPCOMING week's lineup and fixes a starting slot nobody can fill, with the same caps/protections/guard as below.)
   (lineups and sunday first run the OPTIONAL empty-slot autofill, only when config.json has "autofill": {"enabled": true}:
    if a required starting slot has nobody who can play (bye/OUT/IR/inactive/suspended) and no bench player can fill it, it
    adds the best player and drops the most logical bench player, with caps and protections; notifies only when it acts or
@@ -39,7 +42,7 @@ AUTOFILL_ON = bool((CFG.get("autofill") or {}).get("enabled"))
 LOGDIR = CFG["data_dir"] / "logs"
 REPORTS = CFG["data_dir"] / "reports"
 TITLE = "Fantasy football"
-MODES = ("plan", "waivers", "lineups", "sunday", "sunday-plan", "claims", "claims-plan", "autofill-plan")
+MODES = ("plan", "waivers", "lineups", "sunday", "sunday-plan", "claims", "claims-plan", "autofill-plan", "lookahead-plan")
 
 
 def _load_report(name):
@@ -120,7 +123,7 @@ def main():
     log = LOGDIR / f"weekly_{datetime.now():%Y%m%d}.log"
     status_file = LOGDIR / "LAST_STATUS"
     ts = lambda: datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
-    notify_on_fault = mode not in ("plan", "sunday-plan", "claims-plan", "autofill-plan")
+    notify_on_fault = mode not in ("plan", "sunday-plan", "claims-plan", "autofill-plan", "lookahead-plan")
 
     def write(msg):
         with log.open("a", encoding="utf-8") as f:
@@ -167,6 +170,8 @@ def main():
         status(f"OK plan | {summary}", 0)
     elif mode == "waivers":
         out = step("waivers", "ff_companion.waivers")
+        if AUTOFILL_ON:   # look-ahead: fix a starting slot that will be empty in the UPCOMING week (notifies itself)
+            step("autofill look-ahead", "ff_companion.autofill", "run", "--lookahead", fatal=False)
         errors = sum(1 for l in out.splitlines() if l.startswith("ERROR:"))
         if errors:
             status(f"WARN waivers: {errors} league(s) failed. Log: {log}", 1)
@@ -184,6 +189,9 @@ def main():
                     step("set_lineups verify", "ff_companion.set_lineups", "verify")
                     write(f"notify: {notify('Lineup after autofill claim', lineup_summary()[:900])}")
         status(f"OK {mode}", 0)
+    elif mode == "lookahead-plan":
+        step("autofill look-ahead plan", "ff_companion.autofill", "plan", "--lookahead")
+        status("OK lookahead-plan", 0)
     elif mode == "autofill-plan":
         step("autofill plan", "ff_companion.autofill", "plan")
         status("OK autofill-plan", 0)
