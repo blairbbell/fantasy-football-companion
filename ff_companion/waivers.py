@@ -12,6 +12,7 @@ from .espn_common import (LOGDIR, REPORTS, SEASON, SLOTNAME, BENCH, IR, NO_START
                           load_leagues, team_roster, pro_schedule, week_started, eff_proj, ros_ppg, optimize, active_slots,
                           player_row, notify, now_str, log_to, ensure_dirs)
 
+from .trending import fetch_trending, trending_text
 LOG = LOGDIR / f"waivers_{datetime.now():%Y%m%d}.log"
 _W = CFG["waivers"]
 N_FA, N_DROP, N_REC = int(_W["free_agents_considered"]), int(_W["drop_candidates"]), int(_W["max_recommendations"])
@@ -126,7 +127,13 @@ def analyse(s, L, week, final, sched):
         n = sum(1 for p in roster if starters_next.get(p["id"]) == sl and p["next"] > 0)
         if n < c: notes.append(f"week {week}: only {n}/{c} {SLOTNAME.get(sl, sl)} slot(s) can be filled with a player who has a game")
     bye = bye_headsup(roster, act, starters_next, week, sched)
-    return {"league": L["league"], "team": L["team"], "week": week, "bye": bye, "waiverRank": team.get("waiverRank"),
+    try:   # trending free agents (read-only, one extra GET); never lets a failure break the report
+        trending = fetch_trending(s, L["leagueId"], week, sorted(act), NO_START)
+    except SystemExit:
+        raise
+    except Exception as e:
+        trending = []; notes.append(f"trending check skipped: {str(e)[:80]}")
+    return {"trending": trending, "league": L["league"], "team": L["team"], "week": week, "bye": bye, "waiverRank": team.get("waiverRank"),
             "acq": acq.get("acquisitionType"), "faab": acq.get("isUsingAcquisitionBudget"),
             "budget_left": (acq.get("acquisitionBudget") or 0) - ((team.get("transactionCounter") or {}).get("acquisitionBudgetSpent") or 0),
             "waiverDays": acq.get("waiverProcessDays"), "waiverHour": acq.get("waiverProcessHour"),
@@ -180,10 +187,13 @@ def main():
         for m in irl: md.append(f"- IR SUGGESTION: move {m} from the bench to an open IR slot ({r['ir_open']} open) - frees a roster spot; do it in ESPN yourself")
         byet = bye_text(r.get("bye"), r["week"])
         if byet: md.append(f"- BYE HEADS-UP: {byet} (info only; set your lineup in ESPN)")
+        trt = trending_text(r.get("trending"))
+        if trt: md.append(f"- TRENDING PICKUPS (ownership gained this week): {trt} (info only)")
         for n in r["notes"]: md.append(f"- note: {n}")
         pushes.append((r["league"], f"{r['team']} wk{r['week']} (waiver #{r['waiverRank']}): " + "; ".join(lines)
                        + (f" | IR: move {', '.join(irl)} to open IR slot" if irl else "")
                        + (f" | Bye: {byet}" if byet else "")
+                       + (f" | Trending: {trt}" if trt else "")
                        + (f" | {r['notes'][0]}" if r["notes"] else "")))
         md.append("")
     path = REPORTS / f"waivers_{datetime.now():%Y%m%d}.md"

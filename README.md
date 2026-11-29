@@ -34,6 +34,7 @@ pip install -r requirements.txt
 cp config.example.json config.json                     # Windows: Copy-Item config.example.json config.json
 cp .env.example .env                                   # then add your ESPN cookies (and league ids)
 python -m tests.test_guard                             # offline self-test of the write guard
+python -m tests.test_trending                          # offline self-test of the trending-pickups ranking
 python -m tests.test_weekly                            # offline self-test of the Sunday notify decision
 python -m tests.test_offseason                         # offline self-test of the offseason gate and fetch cache
 python -m tests.test_post_retry                        # offline self-test of ESPN POST retry
@@ -59,6 +60,7 @@ This is a command-line tool: there is no web UI, URL or port. Results are writte
 | `season` | ESPN `seasonId`; for football it is the year the season **starts**. Defaults to the current NFL season year from the calendar (August–July). Override in `config.json` or with `FF_SEASON`. |
 | `leagues` | List of `{"league_id", "team_id", "name"}`. `name` is just a local label. Leave the list empty to use `data/leagues.json` written by `discover` |
 | `doubtful_factor` | Multiplier on a DOUBTFUL player's weekly projection (default `0.5`) |
+| `trending` | Trending-pickups list: `min_change` (minimum weekly ownership gain in points) and `top_n` (how many to show) |
 | `waivers` | Tuning for suggestions: how many free agents / drop candidates to compare, max suggestions per team, and the rest-of-season discount for injured players |
 | `notify_command` / `notify_url` | Optional notification hook (see below) |
 | `data_dir` / `cookies_file` | Where reports/logs and the cookie file live (relative to the repo root) |
@@ -139,6 +141,11 @@ occurred; it stays silent when nothing changed. `sunday-plan` is a dry-run of th
 DOUBTFUL (and not in the projected best lineup) when an IR slot is open and ESPN lists IR as eligible for him. The report and
 notification then say e.g. `IR: move Player (rb, out) to open IR slot`, which frees a roster spot. Suggestion only: it never
 moves anyone, you make the move in ESPN. At most as many players as open IR slots are listed, most severe first.
+
+**Trending pickups:** the `waivers` run also asks ESPN which free agents gained the most ownership this week and lists the top
+few (default 5, at least +1 point) as a `TRENDING PICKUPS` line in the report and a `Trending: ...` part of the notification,
+skipping anyone who is OUT, on IR or suspended. One extra read-only request per team; it never adds, drops or claims anyone.
+Tune it with `"trending": {"min_change": 1.0, "top_n": 5}` in `config.json`.
 
 **Bye-week heads-up:** the `waivers` run also lists, for each team, next week's byes among your current starters and any
 starting spots the projected best lineup cannot fill with a player who has a game. It shows up as a `BYE HEADS-UP` line in the
