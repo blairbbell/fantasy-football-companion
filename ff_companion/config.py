@@ -10,12 +10,19 @@ Nothing personal is hard-coded here. Copy config.example.json -> config.json and
 from __future__ import annotations
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
+def calendar_season(now=None):
+    """ESPN football seasonId: the year the NFL season starts (August onward)."""
+    dt = now or datetime.now()
+    return dt.year if dt.month >= 8 else dt.year - 1
+
+
 DEFAULTS = {
-    "season": 2026,             # ESPN seasonId for football = the year the season starts
+    "season": calendar_season(),  # ESPN seasonId = the year the season starts; override with config or FF_SEASON
     # Teams to manage. Leave empty and run `python -m ff_companion.discover` to auto-detect every
     # football team on your ESPN account (saved to data/leagues.json). "name" is an optional local label.
     "leagues": [],              # e.g. [{"league_id": 123456, "team_id": 1, "name": "Work league"}]

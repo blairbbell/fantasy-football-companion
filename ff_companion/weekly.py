@@ -25,9 +25,15 @@ Usage: python -m ff_companion.weekly [plan|waivers|lineups|sunday|sunday-plan|cl
   (claims also runs the cookie expiry check: warns ~21 days before the ESPN cookies expire, once a week.
    An ESPN 401/403 in any mode notifies once per failure streak; see ff_companion/cookie_watch.py.)
 Writes data/logs/weekly_YYYYMMDD.log and a one-line data/logs/LAST_STATUS.
+Once the current scoring period is past ESPN's finalScoringPeriod, or the season is marked complete, every mode
+exits 0 quietly (`OK offseason (silent)`) after one cheap mStatus check. Playoff weeks still run.
+If autofill or the Tuesday look-ahead exits non-zero, LAST_STATUS is non-OK and a notification is sent
+(except in dry-run modes).
 Exit 0 OK, 1 FAIL/WARN, 2 AUTH (cookies expired), 3 GUARD refused a payload."""
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -36,6 +42,7 @@ from datetime import datetime
 from .config import CFG, ROOT
 from .notify import notify
 from . import cookie_watch
+from .espn_common import CACHE_ENV, CookiesExpired, season_gate
 
 AUTOFILL_ON = bool((CFG.get("autofill") or {}).get("enabled"))
 
@@ -117,13 +124,42 @@ def main():
     if mode not in MODES:
         sys.exit(__doc__)
     LOGDIR.mkdir(parents=True, exist_ok=True)
+    now = time.time()
     for old in LOGDIR.glob("*.log"):
-        if time.time() - old.stat().st_mtime > 60 * 86400:
+        if now - old.stat().st_mtime > 60 * 86400:
             old.unlink()
+    for old in LOGDIR.glob("crontab.bak*"):
+        if now - old.stat().st_mtime > 30 * 86400:
+            old.unlink()
+    for old in LOGDIR.glob("bak-*"):
+        if old.is_dir() and now - old.stat().st_mtime > 30 * 86400:
+            shutil.rmtree(old, ignore_errors=True)
+    cache_path = LOGDIR / ".espn_cache.json"
+    try:
+        cache_path.unlink()
+    except FileNotFoundError:
+        pass
+    os.environ[CACHE_ENV] = str(cache_path)
     log = LOGDIR / f"weekly_{datetime.now():%Y%m%d}.log"
     status_file = LOGDIR / "LAST_STATUS"
     ts = lambda: datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
     notify_on_fault = mode not in ("plan", "sunday-plan", "claims-plan", "autofill-plan", "lookahead-plan")
+
+    def _clear_cache():
+        try:
+            cache_path.unlink()
+        except FileNotFoundError:
+            pass
+        os.environ.pop(CACHE_ENV, None)
+    import atexit
+    atexit.register(_clear_cache)
+
+    autofill_rc = [0]
+    autofill_label = [""]
+
+    def fail_if_autofill():
+        if autofill_rc[0]:
+            status(f"FAIL {mode} {autofill_label[0]} rc={autofill_rc[0]}. Log: {log}", 1, push=notify_on_fault)
 
     def write(msg):
         with log.open("a", encoding="utf-8") as f:
@@ -156,11 +192,22 @@ def main():
             write("autofill guard refused a move; nothing was sent for it (lineups continue)")
         if rc != 0 and not fatal:
             write(f"{label} failed (exit={rc}); continuing")
+            if "autofill" in label.lower() or "look-ahead" in label.lower() or "lookahead" in label.lower():
+                autofill_rc[0] = rc
+                autofill_label[0] = label
         elif rc != 0:
             status(f"FAIL ({label}) exit={rc}. Log: {log}", 1, push=notify_on_fault)
         return out
 
     write(f"===== {ts()} ff_companion.weekly mode={mode} =====")
+    try:
+        kind, detail = season_gate()
+    except CookiesExpired:
+        status(f"FAIL AUTH: ESPN sign-in expired - refresh espn_s2/SWID (see README). Log: {log}", 2, push=notify_on_fault)
+    write(f"{kind} {detail}")
+    if kind == "OFFSEASON":
+        write(f"{ts()} offseason: {detail} -- silent exit")
+        status("OK offseason (silent)", 0)
     if mode == "plan":
         out = step("set_lineups plan", "ff_companion.set_lineups", "plan")
         done = [l for l in out.splitlines() if l.startswith("DONE mode=")]
@@ -174,7 +221,9 @@ def main():
             step("autofill look-ahead", "ff_companion.autofill", "run", "--lookahead", fatal=False)
         errors = sum(1 for l in out.splitlines() if l.startswith("ERROR:"))
         if errors:
+            fail_if_autofill()
             status(f"WARN waivers: {errors} league(s) failed. Log: {log}", 1)
+        fail_if_autofill()
         status("OK waivers", 0)
     elif mode in ("claims", "claims-plan"):
         extra = ["--dry-run"] if mode == "claims-plan" else []
@@ -188,12 +237,15 @@ def main():
                     step("set_lineups run", "ff_companion.set_lineups", "run")
                     step("set_lineups verify", "ff_companion.set_lineups", "verify")
                     write(f"notify: {notify('Lineup after autofill claim', lineup_summary()[:900])}")
+        fail_if_autofill()
         status(f"OK {mode}", 0)
     elif mode == "lookahead-plan":
         step("autofill look-ahead plan", "ff_companion.autofill", "plan", "--lookahead")
+        fail_if_autofill()
         status("OK lookahead-plan", 0)
     elif mode == "autofill-plan":
         step("autofill plan", "ff_companion.autofill", "plan")
+        fail_if_autofill()
         status("OK autofill-plan", 0)
     elif mode == "lineups":
         if AUTOFILL_ON:
@@ -203,7 +255,9 @@ def main():
         msg = lineup_summary()
         write(f"notify: {notify('FF lineups set', msg[:900] or f'see log {log}')}")
         if re.search(r"fail=[1-9]|mismatch=[1-9]", run_out + ver_out):
+            fail_if_autofill()
             status(f"WARN lineups: {msg}", 1)
+        fail_if_autofill()
         status(f"OK lineups: {msg}", 0)
     else:
         # sunday / sunday-plan
@@ -225,14 +279,18 @@ def main():
             write(f"sunday-plan preview: would_notify={int(should)} no writes, no notification; msg={msg}")
             # Verify mismatch is expected on a preview (moves were not applied). Fail only if plan itself failed.
             if run_failed:
+                fail_if_autofill()
                 status(f"WARN sunday-plan (preview, no writes, no notification): {msg}", 1)
+            fail_if_autofill()
             status(f"OK sunday-plan (preview, no writes, no notification): {msg}", 0)
         if should or verify_issue:
             write(f"notify: {notify('FF late inactives', msg[:900] or f'see log {log}')}")
         else:
             write("sunday: no lineup changes, no notification")
         if verify_issue:
+            fail_if_autofill()
             status(f"WARN sunday: {msg}", 1)
+        fail_if_autofill()
         status(f"OK sunday: {msg}", 0)
 
 

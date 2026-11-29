@@ -112,7 +112,7 @@ Copy the examples:
 
 | Value | Where to find it | Put it in |
 | --- | --- | --- |
-| `season` | Year the NFL season starts (2026 season = `2026`) | `config.json` or `FF_SEASON` |
+| `season` | Year the NFL season starts (defaults to the current year from the calendar: August–July) | `config.json` or `FF_SEASON` |
 | `leagues[].league_id` | Your ESPN league URL: `...?leagueId=123456` | `config.json` (or `FF_LEAGUE_ID` for one league) |
 | `leagues[].team_id` | Your team page URL: `...&teamId=1` | `config.json` (or `FF_TEAM_ID`) |
 | `leagues[].name` | Any label you like (only used in reports) | `config.json` |
@@ -142,6 +142,8 @@ password: keep them only in `.env` or `espn_cookies.json`, and on Linux/macOS ru
 | Preview the optional autofill (dry run; `--week N` for a future week) | `python -m ff_companion.autofill plan` |
 | Preview the autofill look-ahead for the upcoming week (dry run) | `python -m ff_companion.weekly lookahead-plan` |
 | Test the cookie expiry / auth-failure notifications (no network, no cookies) | `python -m tests.test_cookie_watch` |
+| Test the offseason gate and per-run fetch cache (no network, no cookies) | `python -m tests.test_offseason` |
+| Test ESPN POST retry (no network, no cookies) | `python -m tests.test_post_retry` |
 | Find your football teams (read-only) | `python -m ff_companion.discover` |
 | Pickup suggestions (read-only) | `python -m ff_companion.waivers --no-push` |
 | Preview lineup moves (no writes) | `python -m ff_companion.set_lineups plan` |
@@ -158,7 +160,7 @@ password: keep them only in `.env` or `espn_cookies.json`, and on Linux/macOS ru
 | Test your notification hook | `python -m ff_companion.notify "Test" "Hello"` |
 
 Output goes to `data/`: `data/reports/waivers_YYYYMMDD.md`, `data/reports/*_latest.json`,
-`data/logs/*.log` and `data/logs/LAST_STATUS`.
+`data/logs/*.log` and `data/logs/LAST_STATUS`. After the season (`latestScoringPeriod` past `finalScoringPeriod`, or `isExpired`), weekly modes exit 0 quietly. A failed autofill or look-ahead is recorded as a non-OK `LAST_STATUS`.
 
 Start with `plan` for a week or two and read the output before scheduling `lineups`.
 

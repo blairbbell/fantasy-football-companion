@@ -35,6 +35,8 @@ cp config.example.json config.json                     # Windows: Copy-Item conf
 cp .env.example .env                                   # then add your ESPN cookies (and league ids)
 python -m tests.test_guard                             # offline self-test of the write guard
 python -m tests.test_weekly                            # offline self-test of the Sunday notify decision
+python -m tests.test_offseason                         # offline self-test of the offseason gate and fetch cache
+python -m tests.test_post_retry                        # offline self-test of ESPN POST retry
 python -m ff_companion.discover                        # optional: auto-detect your football teams
 python -m ff_companion.set_lineups                     # preview lineup moves (no writes)
 python -m ff_companion.waivers --no-push               # pickup suggestions (read-only)
@@ -54,7 +56,7 @@ This is a command-line tool: there is no web UI, URL or port. Results are writte
 
 | Key | Meaning |
 | --- | --- |
-| `season` | ESPN `seasonId`; for football it is the year the season **starts** (2026 season = `2026`) |
+| `season` | ESPN `seasonId`; for football it is the year the season **starts**. Defaults to the current NFL season year from the calendar (August–July). Override in `config.json` or with `FF_SEASON`. |
 | `leagues` | List of `{"league_id", "team_id", "name"}`. `name` is just a local label. Leave the list empty to use `data/leagues.json` written by `discover` |
 | `doubtful_factor` | Multiplier on a DOUBTFUL player's weekly projection (default `0.5`) |
 | `waivers` | Tuning for suggestions: how many free agents / drop candidates to compare, max suggestions per team, and the rest-of-season discount for injured players |
@@ -110,6 +112,8 @@ python -m ff_companion.autofill plan       # dry run: would anything need an add
 python -m ff_companion.autofill plan --week 13   # preview a future week (byes!)
 python -m ff_companion.autofill plan --lookahead # preview the upcoming week's lineup (what the waivers run would fix)
 python -m tests.test_cookie_watch          # offline test of the cookie expiry / auth-failure notification logic
+python -m tests.test_offseason             # offline test of the offseason gate, calendar season, and per-run fetch cache
+python -m tests.test_post_retry            # offline test of ESPN POST retry (5xx/network only; no double-submit)
 ```
 
 Weekly automation (any OS):
@@ -154,7 +158,13 @@ streak; the next successful `claims` run ends the streak. State is kept in `data
 otherwise it is just printed and logged. No ESPN writes.
 
 Logs go to `data/logs/weekly_YYYYMMDD.log` (60 days kept); `data/logs/LAST_STATUS` holds a one-line status:
-`OK`, `WARN`, `FAIL AUTH`, `FAIL GUARD` or `FAIL`.
+`OK`, `WARN`, `FAIL AUTH`, `FAIL GUARD` or `FAIL`. Backup trees (`data/logs/bak-*`) and `crontab.bak*` snapshots older than 30 days are also pruned.
+
+**Offseason stop:** every weekly mode starts with one cheap ESPN `mStatus` check. Once the current scoring period is past ESPN's `finalScoringPeriod`, or the season is marked complete (`isExpired`), the job logs `OK offseason (silent)` and exits 0 with no further ESPN calls or notifications. Playoff weeks are part of `finalScoringPeriod`, so they still run. A failed status check is treated as in-season so a mid-season job is never skipped by accident.
+
+**Honest status:** if the optional autofill step or the Tuesday look-ahead exits non-zero, `LAST_STATUS` is non-OK and a notification is sent (dry-run modes record the failure but do not notify).
+
+**Fewer ESPN calls / POST retry:** one weekly run shares a single fetch of the pro schedule, each league's `mStatus`, and rosters across autofill and `set_lineups` (a temporary `data/logs/.espn_cache.json`, overwritten each run and deleted on exit). After a lineup POST, verify always re-reads rosters. ESPN writes retry once, with backoff, only on a network error or HTTP 5xx (never 4xx), and only if the transaction has not already landed.
 
 ## Empty-slot autofill (optional, off by default)
 

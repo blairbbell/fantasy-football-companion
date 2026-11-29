@@ -174,7 +174,7 @@ for name, (pl_, m, ros_, should) in {
 # ---- execute_action flow with a fake ESPN (no network): posts recorded, roster re-read simulated
 class FakeESPN:
     def __init__(self, roster, script): self.roster, self.script, self.posts = roster, list(script), []
-    def post_tx(self, s, lid, pl):
+    def post_tx(self, s, lid, pl, landed_check=None):
         self.posts.append(pl); code, body = self.script.pop(0) if self.script else (200, "{}")
         if code == 200:
             for it in pl["items"]:

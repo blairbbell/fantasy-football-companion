@@ -22,7 +22,7 @@ from zoneinfo import ZoneInfo
 from .config import CFG
 from .espn_common import (LOGDIR, REPORTS, SEASON, GAME, WRITES, SLOTNAME, BENCH, IR, NO_START, session, get, league,
                           league_url, load_leagues, team_roster, pro_schedule, week_started, eff_proj, ros_ppg, is_locked,
-                          optimize, active_slots, notify, now_str, log_to, ensure_dirs)
+                          optimize, active_slots, notify, now_str, log_to, ensure_dirs, post_espn)
 from .waivers import games_left, INJ_FACTOR, free_agents
 
 STATE = REPORTS / "autofill_state.json"
@@ -245,8 +245,8 @@ def guard_autofill_payload(payload, team_id, roster, week, plan, locked, target_
     elif not plan.get("no_drop"): no("roster is full: a planned DROP is required")
     return True
 
-def post_tx(s, lid, payload):
-    r = s.post(WRITES.format(g=GAME, s=SEASON, l=lid), json=payload, timeout=60, headers={"content-type": "application/json"})
+def post_tx(s, lid, payload, landed_check=None):
+    r = post_espn(s, WRITES.format(g=GAME, s=SEASON, l=lid), payload, landed_check=landed_check)
     try:
         b = r.json()
         body = json.dumps({k: b.get(k) for k in ("id", "type", "status", "isPending", "processDate", "messages") if k in b}) if r.status_code < 300 \
@@ -262,7 +262,7 @@ def load_state():
     st.setdefault("moves", {}); st.setdefault("pending", []); return st
 
 def save_state(st, cur_week=None):
-    if cur_week:
+    if cur_week is not None:
         st["moves"] = {k: v for k, v in st["moves"].items() if int(k.split("|")[1]) >= cur_week - 2}
     REPORTS.mkdir(parents=True, exist_ok=True); STATE.write_text(json.dumps(st, indent=1))
 
@@ -300,7 +300,10 @@ def execute_action(s, L, week, final, sched, act, roster, slots, cfg, protected_
         pl = {"isLeagueManager": False, "teamId": T, "type": "ROSTER", "scoringPeriodId": tx, "executionType": "EXECUTE",
               "items": [{"playerId": ip["id"], "type": "LINEUP", "fromLineupSlotId": BENCH, "toLineupSlotId": IR}]}
         guard_autofill_payload(pl, T, roster, tx, meta, locked, tgt)
-        code, body = post_tx(s, lid, pl); lines.append(f"  IR move {ip['name']}: POST {code} {body}")
+        def _ir_landed(pid=ip["id"]):
+            _, ros2 = team_roster(s, lid, T, week, refresh=True)
+            return {p["id"]: p for p in ros2}.get(pid, {}).get("slot") == IR
+        code, body = post_tx(s, lid, pl, landed_check=_ir_landed); lines.append(f"  IR move {ip['name']}: POST {code} {body}")
         time.sleep(2)
         _, ros2 = team_roster(s, lid, T, week)
         if {p["id"]: p for p in ros2}.get(ip["id"], {}).get("slot") != IR:
@@ -313,7 +316,18 @@ def execute_action(s, L, week, final, sched, act, roster, slots, cfg, protected_
         pl = build_payloads(L, tx, a, drop)
         guard_autofill_payload(pl, T, roster if not act["ir"] else [{**p, "slot": IR} if p["id"] == act["ir"]["id"] else p for p in roster],
                                tx, meta, locked, tgt)
-        code, body = post_tx(s, lid, pl); last = f"{pl['type']} {code} {body}"
+        def _add_landed(add_id=act["add"]["id"], typ=pl["type"]):
+            _, ros2 = team_roster(s, lid, T, week, refresh=True)
+            if add_id in {p["id"] for p in ros2}:
+                return True
+            if typ != "FREEAGENT":
+                j = league(s, lid, ["mTransactions2"])
+                for txr in j.get("transactions") or []:
+                    if txr.get("teamId") == T and txr.get("status") in ("PENDING", "EXECUTED", "SUCCESS"):
+                        if any(i.get("type") == "ADD" and i.get("playerId") == add_id for i in txr.get("items") or []):
+                            return True
+            return False
+        code, body = post_tx(s, lid, pl, landed_check=_add_landed); last = f"{pl['type']} {code} {body}"
         lines.append(f"  {desc(act['add'])}" + (f" / drop {drop['p']['name']}" if drop else "") + f": {last}")
         if code in (200, 201):
             time.sleep(2); _, ros2 = team_roster(s, lid, T, week); ids = {p["id"] for p in ros2}
@@ -327,7 +341,17 @@ def execute_action(s, L, week, final, sched, act, roster, slots, cfg, protected_
             kind = "WAIVER"
             a = {**act, "kind": kind}; pl = build_payloads(L, tx, a, drop)
             guard_autofill_payload(pl, T, roster, tx, meta, locked, tgt)
-            code, body = post_tx(s, lid, pl); last = f"WAIVER(fallback) {code} {body}"; lines.append(f"  {last}")
+            def _claim_landed(add_id=act["add"]["id"]):
+                _, ros2 = team_roster(s, lid, T, week, refresh=True)
+                if add_id in {p["id"] for p in ros2}:
+                    return True
+                j = league(s, lid, ["mTransactions2"])
+                for txr in j.get("transactions") or []:
+                    if txr.get("teamId") == T and txr.get("status") in ("PENDING", "EXECUTED", "SUCCESS"):
+                        if any(i.get("type") == "ADD" and i.get("playerId") == add_id for i in txr.get("items") or []):
+                            return True
+                return False
+            code, body = post_tx(s, lid, pl, landed_check=_claim_landed); last = f"WAIVER(fallback) {code} {body}"; lines.append(f"  {last}")
             if code in (200, 201):
                 state["pending"].append({"lid": lid, "tid": T, "week": week, "add": act["add"]["id"], "add_name": act["add"]["name"],
                                          "drop": drop["p"]["id"] if drop else None, "league": L["league"], "team": L["team"], "ts": int(time.time())})
@@ -390,10 +414,12 @@ def main():
     tag = ("lookahead-" if lookahead else "") + mode
     sched = pro_schedule(s); st = load_state(); report = {"mode": tag, "time": now_str(), "teams": []}
     now_ms = int(time.time() * 1000)
+    prune_week = None
     for L in raw["leagues"]:
         lines = []; entry = {"league": L["league"], "team": L["team"]}
         try:
             stat = league(s, L["leagueId"], ["mStatus"])["status"]; current, final = stat["latestScoringPeriod"], stat["finalScoringPeriod"]
+            prune_week = current
             # upcoming week = the one whose lineup is next: normally ESPN has already rolled `current` over by Tuesday 8 AM
             # (upcoming == current); if it has not, it is current + 1. Transactions are always stamped with `current`.
             upcoming = upcoming_week(current, final, week_started(sched, current))
@@ -462,7 +488,7 @@ def main():
             if mode == "run": notify("Fantasy football autofill", f"{L['team']}: autofill check failed ({str(e)[:120]}). No move made unless listed earlier.")
         for ln in lines: log(ln)
         report["teams"].append(entry)
-    save_state(st, None)
+    save_state(st, prune_week)
     (REPORTS / f"autofill_{tag}_latest.json").write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
     log("DONE autofill " + tag + " " + " ".join(f"{t.get('status')}" for t in report["teams"]))
 

@@ -13,6 +13,7 @@ import os
 import sys
 import time
 from datetime import datetime
+from pathlib import Path
 
 import requests
 
@@ -25,6 +26,7 @@ REPORTS = DATA / "reports"
 LEAGUES_PATH = DATA / "leagues.json"     # written by discover.py when config.json lists no leagues
 SEASON = int(CFG["season"])
 GAME = "ffl"
+CACHE_ENV = "FF_RUN_CACHE"   # path to a per-run JSON cache; unset = no cache
 READS = f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/{GAME}/seasons/{SEASON}"
 WRITES = "https://lm-api-writes.fantasy.espn.com/apis/v3/games/{g}/seasons/{s}/segments/0/leagues/{l}/transactions/"
 EXPIRED_MSG = ("ESPN returned {code}: cookies expired or invalid. Re-copy espn_s2 and SWID from a logged-in "
@@ -40,6 +42,123 @@ BIG = 10**9
 
 class CookiesExpired(SystemExit):
     pass
+
+def calendar_season(now=None):
+    """ESPN football seasonId: the year the NFL season starts (August onward)."""
+    dt = now or datetime.now()
+    return dt.year if dt.month >= 8 else dt.year - 1
+
+# ---- per-run ESPN fetch cache (pro schedule, mStatus, rosters) ----------------
+def _cache_load():
+    raw = os.environ.get(CACHE_ENV)
+    if not raw:
+        return None, None
+    path = Path(raw)
+    try:
+        return path, (json.loads(path.read_text()) if path.exists() else {})
+    except Exception:
+        return path, {}
+
+def _cache_get(key):
+    path, data = _cache_load()
+    if data is None:
+        return None
+    return data[key] if key in data else None
+
+def _cache_put(key, value):
+    path, data = _cache_load()
+    if path is None:
+        return
+    data[key] = value
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(data))
+        tmp.replace(path)
+    except Exception:
+        pass
+
+def cache_invalidate(prefix=None):
+    """Drop cached entries. prefix=None clears all; 'roster:' / 'mStatus:' drops one kind."""
+    path, data = _cache_load()
+    if path is None or data is None:
+        return
+    data = {} if prefix is None else {k: v for k, v in data.items() if not str(k).startswith(prefix)}
+    try:
+        path.write_text(json.dumps(data))
+    except Exception:
+        pass
+
+def cache_invalidate_rosters():
+    cache_invalidate("roster:")
+
+def _restore_sched(cached):
+    """JSON object keys are strings; pro_schedule / week lookups use int keys."""
+    out = {}
+    for k, v in (cached or {}).items():
+        nk = int(k) if isinstance(k, str) and k.lstrip("-").isdigit() else k
+        if isinstance(v, dict) and "games" in v:
+            games = {}
+            for w, gs in (v.get("games") or {}).items():
+                wk = int(w) if isinstance(w, str) and w.lstrip("-").isdigit() else w
+                games[wk] = gs
+            out[nk] = {**v, "games": games}
+        else:
+            out[nk] = v
+    return out
+
+# ---- offseason gate -----------------------------------------------------------
+def season_is_over(status):
+    """True when the current scoring period is past ESPN's finalScoringPeriod, or the season is complete.
+
+    Playoff weeks are part of finalScoringPeriod, so they are not cut off. Unknown/malformed
+    status fails open (returns False) so an in-season job is never skipped by accident.
+    """
+    if not isinstance(status, dict):
+        return False
+    if status.get("isExpired") is True:
+        return True
+    latest, final = status.get("latestScoringPeriod"), status.get("finalScoringPeriod")
+    try:
+        if latest is not None and final is not None and int(latest) > int(final):
+            return True
+    except (TypeError, ValueError):
+        return False
+    return False
+
+def season_gate(s=None, leagues=None):
+    """One cheap mStatus check. Returns (kind, detail) where kind is IN_SEASON or OFFSEASON.
+
+    On a fetch failure that is not an auth error, returns IN_SEASON so the job still runs.
+    """
+    try:
+        leagues = leagues if leagues is not None else load_leagues()
+        lids = [L["leagueId"] for L in (leagues.get("leagues") or [])]
+        if not lids:
+            return "IN_SEASON", "no leagues configured"
+        close = False
+        if s is None:
+            s = session()
+            close = True
+        try:
+            st = (league(s, lids[0], ["mStatus"]) or {}).get("status") or {}
+        finally:
+            if close:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+        detail = "latest=%s final=%s expired=%s" % (
+            st.get("latestScoringPeriod"), st.get("finalScoringPeriod"), st.get("isExpired"))
+        if season_is_over(st):
+            return "OFFSEASON", detail
+        return "IN_SEASON", detail
+    except CookiesExpired:
+        raise
+    except SystemExit:
+        return "IN_SEASON", "status check failed (setup); continuing"
+    except Exception as e:
+        return "IN_SEASON", "status check failed (%s); continuing" % type(e).__name__
 
 def log_to(path, msg):
     print(msg, flush=True)
@@ -85,6 +204,15 @@ def get(s, url, params=None, filt=None):
 def league_url(lid): return f"{READS}/segments/0/leagues/{lid}"
 
 def league(s, lid, views, **params):
+    views = list(views)
+    if views == ["mStatus"] and not params:
+        key = "mStatus:%s" % lid
+        cached = _cache_get(key)
+        if cached is not None:
+            return cached
+        j = get(s, league_url(lid), params=[("view", "mStatus")])
+        _cache_put(key, j)
+        return j
     return get(s, league_url(lid), params=[("view", v) for v in views] + list(params.items()))
 
 def load_leagues():
@@ -108,11 +236,15 @@ def ensure_dirs():
     LOGDIR.mkdir(parents=True, exist_ok=True); REPORTS.mkdir(parents=True, exist_ok=True)
 
 def pro_schedule(s):
+    cached = _cache_get("pro_schedule")
+    if cached is not None:
+        return _restore_sched(cached)
     j = get(s, READS, params={"view": "proTeamSchedules_wl"})
     out = {}
     for t in j["settings"]["proTeams"]:
         out[t["id"]] = {"abbrev": t["abbrev"], "bye": t.get("byeWeek"),
                         "games": {int(w): [g["date"] for g in gs] for w, gs in (t.get("proGamesByScoringPeriod") or {}).items()}}
+    _cache_put("pro_schedule", out)
     return out
 
 def week_started(sched, week, now_ms=None):
@@ -151,10 +283,17 @@ def player_row(entry_or_pe, slot=None):
             "lineupLocked": bool(pe.get("lineupLocked")), "status": entry_or_pe.get("status") or pe.get("status"),
             "waiverDate": pe.get("waiverProcessDate"), "own": (p.get("ownership") or {}).get("percentOwned"), "raw": p}
 
-def team_roster(s, lid, tid, week):
+def team_roster(s, lid, tid, week, refresh=False):
+    key = "roster:%s:%s:%s" % (lid, tid, week)
+    if not refresh:
+        cached = _cache_get(key)
+        if cached is not None:
+            return cached["j"], cached["players"]
     j = league(s, lid, ["mRoster", "mTeam", "mStatus", "mSettings"], scoringPeriodId=week, forTeamId=tid, _=int(time.time() * 1000))
     t = next(x for x in j["teams"] if x["id"] == tid)
-    return j, [player_row(e, e["lineupSlotId"]) for e in t["roster"]["entries"]]
+    players = [player_row(e, e["lineupSlotId"]) for e in t["roster"]["entries"]]
+    _cache_put(key, {"j": j, "players": players})
+    return j, players
 
 def eff_proj(p, week, sched):
     """Projection used for lineup decisions: 0 on bye / no game / OUT-IR-SUSP-INACTIVE; DOUBTFUL scaled by doubtful_factor."""
@@ -259,10 +398,75 @@ def guard_lineup_payload(payload, team_id, roster, slot_counts, locked):
         if fr == to: no(f"player {pid} no-op move")
     return True
 
+class Posted:
+    """Minimal stand-in for requests.Response (status_code / text / json), used when a write already landed."""
+    def __init__(self, status_code, text="", payload=None, already=False):
+        self.status_code = status_code
+        self.text = text
+        self._payload = payload or {}
+        self.already = already
+    def json(self):
+        if self._payload:
+            return self._payload
+        return {"already": True, "status": "SUCCESS"} if self.already else {}
+
+def post_espn(s, url, payload, landed_check=None, timeout=60, backoff=3):
+    """POST once. On a network error or 5xx, check whether the transaction already landed;
+    if not, wait `backoff` seconds and retry once. Never retries 4xx."""
+    def landed():
+        if not landed_check:
+            return False
+        try:
+            cache_invalidate_rosters()
+            return bool(landed_check())
+        except Exception:
+            return False
+
+    def send():
+        return s.post(url, json=payload, timeout=timeout, headers={"content-type": "application/json"})
+
+    need_retry = False
+    try:
+        r = send()
+    except requests.RequestException:
+        need_retry = True
+        r = None
+    else:
+        if r.status_code >= 500:
+            need_retry = True
+        else:
+            if 200 <= r.status_code < 300:
+                cache_invalidate_rosters()
+            return r
+
+    if landed():
+        return Posted(200, "already landed", already=True)
+    time.sleep(backoff)
+    if landed():
+        return Posted(200, "already landed", already=True)
+    try:
+        r = send()
+    except requests.RequestException:
+        if landed():
+            return Posted(200, "already landed", already=True)
+        raise
+    if 200 <= getattr(r, "status_code", 0) < 300 or getattr(r, "status_code", 0) >= 500:
+        cache_invalidate_rosters()
+    return r
+
+def lineup_items_landed(s, lid, tid, week, items):
+    """True when every lineup item's player is already in toLineupSlotId (fresh roster read)."""
+    _, ros = team_roster(s, lid, tid, week, refresh=True)
+    cur = {p["id"]: p["slot"] for p in ros}
+    return all(cur.get(it["playerId"]) == it["toLineupSlotId"] for it in (items or []))
+
 def post_lineup(s, lid, payload, team_id, roster, slot_counts, locked, dry=False):
     guard_lineup_payload(payload, team_id, roster, slot_counts, locked)   # raises -> nothing sent
     if dry: return {"status": "dry", "body": "guard OK, not sent"}
-    r = s.post(WRITES.format(g=GAME, s=SEASON, l=lid), json=payload, timeout=60, headers={"content-type": "application/json"})
+    url = WRITES.format(g=GAME, s=SEASON, l=lid)
+    items = payload.get("items") or []
+    week = payload.get("scoringPeriodId")
+    r = post_espn(s, url, payload, landed_check=lambda: lineup_items_landed(s, lid, team_id, week, items))
     if r.status_code in (401, 403):
         print(EXPIRED_MSG.format(code=r.status_code), file=sys.stderr)
     return {"status": r.status_code, "body": r.text[:600]}
