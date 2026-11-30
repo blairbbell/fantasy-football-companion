@@ -35,6 +35,7 @@ cp config.example.json config.json                     # Windows: Copy-Item conf
 cp .env.example .env                                   # then add your ESPN cookies (and league ids)
 python -m tests.test_guard                             # offline self-test of the write guard
 python -m tests.test_trending                          # offline self-test of the trending-pickups ranking
+python -m tests.test_streaming                         # offline self-test of the streaming D/ST suggestion
 python -m tests.test_weekly                            # offline self-test of the Sunday notify decision
 python -m tests.test_offseason                         # offline self-test of the offseason gate and fetch cache
 python -m tests.test_post_retry                        # offline self-test of ESPN POST retry
@@ -61,6 +62,7 @@ This is a command-line tool: there is no web UI, URL or port. Results are writte
 | `leagues` | List of `{"league_id", "team_id", "name"}`. `name` is just a local label. Leave the list empty to use `data/leagues.json` written by `discover` |
 | `doubtful_factor` | Multiplier on a DOUBTFUL player's weekly projection (default `0.5`) |
 | `trending` | Trending-pickups list: `min_change` (minimum weekly ownership gain in points) and `top_n` (how many to show) |
+| `streaming` | Streaming D/ST suggestion: `min_gain` (edge needed over your best D/ST), `opp_weight` / `opp_cap` (opponent factor), `lookback` (played weeks used), `alternates` (runner-ups listed) |
 | `waivers` | Tuning for suggestions: how many free agents / drop candidates to compare, max suggestions per team, and the rest-of-season discount for injured players |
 | `notify_command` / `notify_url` | Optional notification hook (see below) |
 | `data_dir` / `cookies_file` | Where reports/logs and the cookie file live (relative to the repo root) |
@@ -146,6 +148,14 @@ moves anyone, you make the move in ESPN. At most as many players as open IR slot
 few (default 5, at least +1 point) as a `TRENDING PICKUPS` line in the report and a `Trending: ...` part of the notification,
 skipping anyone who is OUT, on IR or suspended. One extra read-only request per team; it never adds, drops or claims anyone.
 Tune it with `"trending": {"min_change": 1.0, "top_n": 5}` in `config.json`.
+
+**Streaming D/ST:** the `waivers` run also looks for a better free-agent defense for next week. It ranks available D/STs by
+ESPN's weekly projection plus a small opponent factor (half of how many more fantasy points D/STs scored against that
+opponent over the last 6 played weeks than against the average offense, capped at +/-2), skips byes, no-game weeks and
+OUT / IR / suspended units, and suggests the best one only if it beats your best rostered D/ST by at least `min_gain`
+(default 1.0). It shows up as a `STREAMING D/ST` line in the report and a `Stream D/ST: ...` part of the notification, with
+two runners-up. Read-only: a few extra requests per team; it never adds, drops or claims anyone. Tune it with the
+`"streaming"` block in `config.json`.
 
 **Bye-week heads-up:** the `waivers` run also lists, for each team, next week's byes among your current starters and any
 starting spots the projected best lineup cannot fill with a player who has a game. It shows up as a `BYE HEADS-UP` line in the

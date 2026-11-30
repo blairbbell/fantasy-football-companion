@@ -13,9 +13,11 @@ from .espn_common import (LOGDIR, REPORTS, SEASON, SLOTNAME, BENCH, IR, NO_START
                           player_row, notify, now_str, log_to, ensure_dirs)
 
 from .trending import fetch_trending, trending_text
+from .streaming import fetch_stream, stream_text
 LOG = LOGDIR / f"waivers_{datetime.now():%Y%m%d}.log"
 _W = CFG["waivers"]
 N_FA, N_DROP, N_REC = int(_W["free_agents_considered"]), int(_W["drop_candidates"]), int(_W["max_recommendations"])
+SLOT_DST = 16   # ESPN lineup slot id for D/ST
 INJ_FACTOR = dict(_W["injury_ros_factor"])   # discount rest-of-season value for injured players
 
 def log(m): log_to(LOG, m)
@@ -133,7 +135,13 @@ def analyse(s, L, week, final, sched):
         raise
     except Exception as e:
         trending = []; notes.append(f"trending check skipped: {str(e)[:80]}")
-    return {"trending": trending, "league": L["league"], "team": L["team"], "week": week, "bye": bye, "waiverRank": team.get("waiverRank"),
+    try:   # streaming D/ST suggestion for next week (read-only GETs); never lets a failure break the report
+        stream = fetch_stream(s, L["leagueId"], week, week - 1, roster) if SLOT_DST in act else None
+    except SystemExit:
+        raise
+    except Exception as e:
+        stream = None; notes.append(f"streaming D/ST check skipped: {str(e)[:80]}")
+    return {"stream": stream, "trending": trending, "league": L["league"], "team": L["team"], "week": week, "bye": bye, "waiverRank": team.get("waiverRank"),
             "acq": acq.get("acquisitionType"), "faab": acq.get("isUsingAcquisitionBudget"),
             "budget_left": (acq.get("acquisitionBudget") or 0) - ((team.get("transactionCounter") or {}).get("acquisitionBudgetSpent") or 0),
             "waiverDays": acq.get("waiverProcessDays"), "waiverHour": acq.get("waiverProcessHour"),
@@ -187,12 +195,15 @@ def main():
         for m in irl: md.append(f"- IR SUGGESTION: move {m} from the bench to an open IR slot ({r['ir_open']} open) - frees a roster spot; do it in ESPN yourself")
         byet = bye_text(r.get("bye"), r["week"])
         if byet: md.append(f"- BYE HEADS-UP: {byet} (info only; set your lineup in ESPN)")
+        strt = stream_text(r.get("stream"))
+        if strt: md.append(f"- STREAMING D/ST wk{r['week']}: {strt} (suggestion only; add in your league yourself)")
         trt = trending_text(r.get("trending"))
         if trt: md.append(f"- TRENDING PICKUPS (ownership gained this week): {trt} (info only)")
         for n in r["notes"]: md.append(f"- note: {n}")
         pushes.append((r["league"], f"{r['team']} wk{r['week']} (waiver #{r['waiverRank']}): " + "; ".join(lines)
                        + (f" | IR: move {', '.join(irl)} to open IR slot" if irl else "")
                        + (f" | Bye: {byet}" if byet else "")
+                       + (f" | Stream D/ST: {strt}" if strt else "")
                        + (f" | Trending: {trt}" if trt else "")
                        + (f" | {r['notes'][0]}" if r["notes"] else "")))
         md.append("")

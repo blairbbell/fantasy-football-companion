@@ -142,6 +142,7 @@ password: keep them only in `.env` or `espn_cookies.json`, and on Linux/macOS ru
 | Preview the optional autofill (dry run; `--week N` for a future week) | `python -m ff_companion.autofill plan` |
 | Preview the autofill look-ahead for the upcoming week (dry run) | `python -m ff_companion.weekly lookahead-plan` |
 | Test the cookie expiry / auth-failure notifications (no network, no cookies) | `python -m tests.test_cookie_watch` |
+| Test the streaming D/ST suggestion (no network, no cookies) | `python -m tests.test_streaming` |
 | Test the offseason gate and per-run fetch cache (no network, no cookies) | `python -m tests.test_offseason` |
 | Test ESPN POST retry (no network, no cookies) | `python -m tests.test_post_retry` |
 | Find your football teams (read-only) | `python -m ff_companion.discover` |

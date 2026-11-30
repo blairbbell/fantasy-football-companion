@@ -38,6 +38,8 @@ DEFAULTS = {
         "injury_ros_factor": {"OUT": 0.7, "INJURY_RESERVE": 0.4, "SUSPENSION": 0.4, "INACTIVE": 0.4, "DOUBTFUL": 0.9},
     },
     "trending": {"min_change": 1.0, "top_n": 5},  # trending-pickups: min weekly ownership gain (pct points) and how many to list
+    # streaming D/ST suggestion: min_gain = score edge needed over your best D/ST; opp_weight/opp_cap = opponent factor
+    "streaming": {"min_gain": 1.0, "opp_weight": 0.5, "opp_cap": 2.0, "lookback": 6, "alternates": 2},
     "cookie_watch": {"warn_days": 21, "repeat_days": 7},  # cookie expiry warning window / re-warn interval
     # Optional notifications (see README "Notifications"). Leave empty to just print/log.
     "notify_command": "",       # command run as: <command> "<title>" "<message>"
