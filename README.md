@@ -36,6 +36,7 @@ cp .env.example .env                                   # then add your ESPN cook
 python -m tests.test_guard                             # offline self-test of the write guard
 python -m tests.test_trending                          # offline self-test of the trending-pickups ranking
 python -m tests.test_streaming                         # offline self-test of the streaming D/ST suggestion
+python -m tests.test_playoff                           # offline self-test of the playoff picture
 python -m tests.test_weekly                            # offline self-test of the Sunday notify decision
 python -m tests.test_offseason                         # offline self-test of the offseason gate and fetch cache
 python -m tests.test_post_retry                        # offline self-test of ESPN POST retry
@@ -62,6 +63,7 @@ This is a command-line tool: there is no web UI, URL or port. Results are writte
 | `leagues` | List of `{"league_id", "team_id", "name"}`. `name` is just a local label. Leave the list empty to use `data/leagues.json` written by `discover` |
 | `doubtful_factor` | Multiplier on a DOUBTFUL player's weekly projection (default `0.5`) |
 | `trending` | Trending-pickups list: `min_change` (minimum weekly ownership gain in points) and `top_n` (how many to show) |
+| `playoff` | Playoff picture in the waivers report (standings, games back, remaining schedule strength): `enabled` (default true) |
 | `streaming` | Streaming D/ST suggestion: `min_gain` (edge needed over your best D/ST), `opp_weight` / `opp_cap` (opponent factor), `lookback` (played weeks used), `alternates` (runner-ups listed) |
 | `waivers` | Tuning for suggestions: how many free agents / drop candidates to compare, max suggestions per team, and the rest-of-season discount for injured players |
 | `notify_command` / `notify_url` | Optional notification hook (see below) |
@@ -156,6 +158,12 @@ OUT / IR / suspended units, and suggests the best one only if it beats your best
 (default 1.0). It shows up as a `STREAMING D/ST` line in the report and a `Stream D/ST: ...` part of the notification, with
 two runners-up. Read-only: a few extra requests per team; it never adds, drops or claims anyone. Tune it with the
 `"streaming"` block in `config.json`.
+
+**Playoff picture:** the `waivers` run also adds a `PLAYOFF PICTURE` line per team (and a `Playoffs: ...` part of the notification): your seed
+(win percentage, then points for, computed from the standings), record, games back of first place, your cushion over or deficit to the
+playoff line, whether you have clinched / been eliminated, and the strength of your remaining regular-season schedule (opponents' average
+win percentage, how it ranks among all teams, and each opponent's seed and record). One extra read-only request per team; information only.
+Turn it off with `"playoff": {"enabled": false}` in `config.json`.
 
 **Bye-week heads-up:** the `waivers` run also lists, for each team, next week's byes among your current starters and any
 starting spots the projected best lineup cannot fill with a player who has a game. It shows up as a `BYE HEADS-UP` line in the

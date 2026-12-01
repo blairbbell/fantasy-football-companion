@@ -14,6 +14,7 @@ from .espn_common import (LOGDIR, REPORTS, SEASON, SLOTNAME, BENCH, IR, NO_START
 
 from .trending import fetch_trending, trending_text
 from .streaming import fetch_stream, stream_text
+from .playoff import fetch_playoff, playoff_text
 LOG = LOGDIR / f"waivers_{datetime.now():%Y%m%d}.log"
 _W = CFG["waivers"]
 N_FA, N_DROP, N_REC = int(_W["free_agents_considered"]), int(_W["drop_candidates"]), int(_W["max_recommendations"])
@@ -141,7 +142,13 @@ def analyse(s, L, week, final, sched):
         raise
     except Exception as e:
         stream = None; notes.append(f"streaming D/ST check skipped: {str(e)[:80]}")
-    return {"stream": stream, "trending": trending, "league": L["league"], "team": L["team"], "week": week, "bye": bye, "waiverRank": team.get("waiverRank"),
+    try:   # playoff picture: standings, games back, remaining schedule strength (one read-only GET)
+        playoff = fetch_playoff(s, L["leagueId"], L["teamId"])
+    except SystemExit:
+        raise
+    except Exception as e:
+        playoff = None; notes.append(f"playoff picture skipped: {str(e)[:80]}")
+    return {"playoff": playoff, "stream": stream, "trending": trending, "league": L["league"], "team": L["team"], "week": week, "bye": bye, "waiverRank": team.get("waiverRank"),
             "acq": acq.get("acquisitionType"), "faab": acq.get("isUsingAcquisitionBudget"),
             "budget_left": (acq.get("acquisitionBudget") or 0) - ((team.get("transactionCounter") or {}).get("acquisitionBudgetSpent") or 0),
             "waiverDays": acq.get("waiverProcessDays"), "waiverHour": acq.get("waiverProcessHour"),
@@ -193,6 +200,8 @@ def main():
         if not r["recs"]: md.append("- No add/drop clearly improves this team this week."); lines.append("No clear upgrades on the wire.")
         irl = [f"{m['name']} ({m['pos']}, {m['inj'].replace('INJURY_RESERVE','IR').lower()})" for m in r.get("ir_moves", [])]
         for m in irl: md.append(f"- IR SUGGESTION: move {m} from the bench to an open IR slot ({r['ir_open']} open) - frees a roster spot; do it in ESPN yourself")
+        pot = playoff_text(r.get("playoff"))
+        if pot: md.append(f"- PLAYOFF PICTURE: {pot} (info only)")
         byet = bye_text(r.get("bye"), r["week"])
         if byet: md.append(f"- BYE HEADS-UP: {byet} (info only; set your lineup in ESPN)")
         strt = stream_text(r.get("stream"))
@@ -202,6 +211,7 @@ def main():
         for n in r["notes"]: md.append(f"- note: {n}")
         pushes.append((r["league"], f"{r['team']} wk{r['week']} (waiver #{r['waiverRank']}): " + "; ".join(lines)
                        + (f" | IR: move {', '.join(irl)} to open IR slot" if irl else "")
+                       + (f" | Playoffs: {pot}" if pot else "")
                        + (f" | Bye: {byet}" if byet else "")
                        + (f" | Stream D/ST: {strt}" if strt else "")
                        + (f" | Trending: {trt}" if trt else "")

@@ -40,6 +40,8 @@ DEFAULTS = {
     "trending": {"min_change": 1.0, "top_n": 5},  # trending-pickups: min weekly ownership gain (pct points) and how many to list
     # streaming D/ST suggestion: min_gain = score edge needed over your best D/ST; opp_weight/opp_cap = opponent factor
     "streaming": {"min_gain": 1.0, "opp_weight": 0.5, "opp_cap": 2.0, "lookback": 6, "alternates": 2},
+    # playoff picture (standings, games back, remaining schedule strength) in the waivers report
+    "playoff": {"enabled": True},
     "cookie_watch": {"warn_days": 21, "repeat_days": 7},  # cookie expiry warning window / re-warn interval
     # Optional notifications (see README "Notifications"). Leave empty to just print/log.
     "notify_command": "",       # command run as: <command> "<title>" "<message>"
