@@ -16,6 +16,7 @@
   "trending": {"min_change": 1.0, "top_n": 5},
   "streaming": {"min_gain": 1.0, "opp_weight": 0.5, "opp_cap": 2.0, "lookback": 6, "alternates": 2},
   "playoff": {"enabled": true},
+  "recap": {"enabled": true},
   "claims": {"window_hours": 30},
   "autofill": {
     "enabled": false,

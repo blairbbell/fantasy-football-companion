@@ -42,6 +42,8 @@ DEFAULTS = {
     "streaming": {"min_gain": 1.0, "opp_weight": 0.5, "opp_cap": 2.0, "lookback": 6, "alternates": 2},
     # playoff picture (standings, games back, remaining schedule strength) in the waivers report
     "playoff": {"enabled": True},
+    # matchup recap: last decided matchup per league (score, W/L, top scorer, bench points) after the waivers run
+    "recap": {"enabled": True},
     "cookie_watch": {"warn_days": 21, "repeat_days": 7},  # cookie expiry warning window / re-warn interval
     # Optional notifications (see README "Notifications"). Leave empty to just print/log.
     "notify_command": "",       # command run as: <command> "<title>" "<message>"

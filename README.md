@@ -37,6 +37,7 @@ python -m tests.test_guard                             # offline self-test of th
 python -m tests.test_trending                          # offline self-test of the trending-pickups ranking
 python -m tests.test_streaming                         # offline self-test of the streaming D/ST suggestion
 python -m tests.test_playoff                           # offline self-test of the playoff picture
+python -m tests.test_recap                             # offline self-test of the matchup recap
 python -m tests.test_weekly                            # offline self-test of the Sunday notify decision
 python -m tests.test_offseason                         # offline self-test of the offseason gate and fetch cache
 python -m tests.test_post_retry                        # offline self-test of ESPN POST retry
@@ -64,6 +65,7 @@ This is a command-line tool: there is no web UI, URL or port. Results are writte
 | `doubtful_factor` | Multiplier on a DOUBTFUL player's weekly projection (default `0.5`) |
 | `trending` | Trending-pickups list: `min_change` (minimum weekly ownership gain in points) and `top_n` (how many to show) |
 | `playoff` | Playoff picture in the waivers report (standings, games back, remaining schedule strength): `enabled` (default true) |
+| `recap` | Matchup recap notification after the waivers run: `enabled` (default true) |
 | `streaming` | Streaming D/ST suggestion: `min_gain` (edge needed over your best D/ST), `opp_weight` / `opp_cap` (opponent factor), `lookback` (played weeks used), `alternates` (runner-ups listed) |
 | `waivers` | Tuning for suggestions: how many free agents / drop candidates to compare, max suggestions per team, and the rest-of-season discount for injured players |
 | `notify_command` / `notify_url` | Optional notification hook (see below) |
@@ -164,6 +166,13 @@ two runners-up. Read-only: a few extra requests per team; it never adds, drops o
 playoff line, whether you have clinched / been eliminated, and the strength of your remaining regular-season schedule (opponents' average
 win percentage, how it ranks among all teams, and each opponent's seed and record). One extra read-only request per team; information only.
 Turn it off with `"playoff": {"enabled": false}` in `config.json`.
+
+**Matchup recap:** the `waivers` run (typically Tuesday morning) also sends one notification per league recapping your most recent
+decided matchup: score, win / loss / tie and margin, your top scorer among starters, how many points sat on the bench (and the best bench
+player), and how many more points the optimal lineup would have scored (it says so when that would have flipped a loss). Each league and
+week is sent once (`data/reports/recap_state.json`), and nothing is marked as sent when notifications are not configured. Two read-only
+requests per league; a failure is only logged and never fails the waivers run. Preview any time with `python -m ff_companion.recap --no-push [--week N]`
+or `weekly recap-plan`. Turn it off with `"recap": {"enabled": false}` in `config.json`.
 
 **Bye-week heads-up:** the `waivers` run also lists, for each team, next week's byes among your current starters and any
 starting spots the projected best lineup cannot fill with a player who has a game. It shows up as a `BYE HEADS-UP` line in the
