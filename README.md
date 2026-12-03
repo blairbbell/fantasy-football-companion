@@ -38,6 +38,7 @@ python -m tests.test_trending                          # offline self-test of th
 python -m tests.test_streaming                         # offline self-test of the streaming D/ST suggestion
 python -m tests.test_playoff                           # offline self-test of the playoff picture
 python -m tests.test_recap                             # offline self-test of the matchup recap
+python -m tests.test_health                            # offline self-test of the weekly cron health check
 python -m tests.test_weekly                            # offline self-test of the Sunday notify decision
 python -m tests.test_offseason                         # offline self-test of the offseason gate and fetch cache
 python -m tests.test_post_retry                        # offline self-test of ESPN POST retry
@@ -66,6 +67,7 @@ This is a command-line tool: there is no web UI, URL or port. Results are writte
 | `trending` | Trending-pickups list: `min_change` (minimum weekly ownership gain in points) and `top_n` (how many to show) |
 | `playoff` | Playoff picture in the waivers report (standings, games back, remaining schedule strength): `enabled` (default true) |
 | `recap` | Matchup recap notification after the waivers run: `enabled` (default true) |
+| `health` | Weekly cron health notification: `enabled` (default true) and optional `schedule`, a list of {"mode", "days"} for the runs you expect (default: waivers Tue, lineups Thu, sunday Sun, claims daily) |
 | `streaming` | Streaming D/ST suggestion: `min_gain` (edge needed over your best D/ST), `opp_weight` / `opp_cap` (opponent factor), `lookback` (played weeks used), `alternates` (runner-ups listed) |
 | `waivers` | Tuning for suggestions: how many free agents / drop candidates to compare, max suggestions per team, and the rest-of-season discount for injured players |
 | `notify_command` / `notify_url` | Optional notification hook (see below) |
@@ -173,6 +175,8 @@ player), and how many more points the optimal lineup would have scored (it says 
 week is sent once (`data/reports/recap_state.json`), and nothing is marked as sent when notifications are not configured. Two read-only
 requests per league; a failure is only logged and never fails the waivers run. Preview any time with `python -m ff_companion.recap --no-push [--week N]`
 or `weekly recap-plan`. Turn it off with `"recap": {"enabled": false}` in `config.json`.
+
+**Cron health check:** every Monday the daily `claims` run also sends one notification saying whether last week's scheduled runs (by default the waivers, lineups, Sunday and daily claims runs) all ran cleanly, and warns by name about any run that failed or never ran, which is how you notice a stopped cron job. It only reads `data/logs/weekly_*.log` (no ESPN requests, no transactions), is sent at most once a week (`data/reports/health_state.json`), and the `waivers` run catches up on Tuesday if Monday's never fired. Preview with `python -m ff_companion.health --no-push [--today YYYY-MM-DD]` or `weekly health-plan`. If your cron schedule differs, set `"health": {"schedule": [{"mode": "claims", "days": ["Mon", "Fri"]}]}` in `config.json`; turn it off with `"health": {"enabled": false}`.
 
 **Bye-week heads-up:** the `waivers` run also lists, for each team, next week's byes among your current starters and any
 starting spots the projected best lineup cannot fill with a player who has a game. It shows up as a `BYE HEADS-UP` line in the

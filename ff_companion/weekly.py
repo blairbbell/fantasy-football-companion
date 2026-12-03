@@ -1,6 +1,6 @@
 """Cross-platform weekly runner (Windows/macOS/Linux), for cron, Task Scheduler or launchd.
 
-Usage: python -m ff_companion.weekly [plan|waivers|lineups|sunday|sunday-plan|claims|claims-plan|autofill-plan|lookahead-plan|recap-plan]
+Usage: python -m ff_companion.weekly [plan|waivers|lineups|sunday|sunday-plan|claims|claims-plan|autofill-plan|lookahead-plan|recap-plan|health-plan]
   plan         (default) read-only lineup preview: set_lineups plan. No ESPN writes, no notifications.
   waivers      read-only waiver/free-agent suggestions (never adds, drops or claims); sends the summary
                through the optional notification hook. Typical schedule: the day before waivers process.
@@ -15,6 +15,7 @@ Usage: python -m ff_companion.weekly [plan|waivers|lineups|sunday|sunday-plan|cl
                Silent when there is nothing new. Run it after your league's waivers process.
   claims-plan  Same, but print only: no notification and no state written.
   autofill-plan  Dry run of the optional empty-slot autofill (no writes, no notification): what it would add/drop.
+  health-plan  Dry run of the Monday cron health notification (print only). claims sends it on Mondays; waivers catches up on Tuesdays.
   recap-plan   Dry run of the matchup recap (print only: no notification, no state written). `waivers` also runs the recap
                (non-fatal): your last decided matchup per league - score, W/L, top scorer, bench points - once per league per week.
   lookahead-plan Dry run of the autofill look-ahead for the UPCOMING week (what `waivers` would do after its suggestions).
@@ -51,7 +52,7 @@ AUTOFILL_ON = bool((CFG.get("autofill") or {}).get("enabled"))
 LOGDIR = CFG["data_dir"] / "logs"
 REPORTS = CFG["data_dir"] / "reports"
 TITLE = "Fantasy football"
-MODES = ("plan", "waivers", "lineups", "sunday", "sunday-plan", "claims", "claims-plan", "autofill-plan", "lookahead-plan", "recap-plan")
+MODES = ("plan", "waivers", "lineups", "sunday", "sunday-plan", "claims", "claims-plan", "autofill-plan", "lookahead-plan", "recap-plan", "health-plan")
 
 
 def _load_report(name):
@@ -145,7 +146,7 @@ def main():
     log = LOGDIR / f"weekly_{datetime.now():%Y%m%d}.log"
     status_file = LOGDIR / "LAST_STATUS"
     ts = lambda: datetime.now().astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
-    notify_on_fault = mode not in ("plan", "sunday-plan", "claims-plan", "autofill-plan", "lookahead-plan", "recap-plan")
+    notify_on_fault = mode not in ("plan", "sunday-plan", "claims-plan", "autofill-plan", "lookahead-plan", "recap-plan", "health-plan")
 
     def _clear_cache():
         try:
@@ -222,12 +223,17 @@ def main():
         if AUTOFILL_ON:   # look-ahead: fix a starting slot that will be empty in the UPCOMING week (notifies itself)
             step("autofill look-ahead", "ff_companion.autofill", "run", "--lookahead", fatal=False)
         step("matchup recap", "ff_companion.recap", fatal=False)   # read-only; a failure is logged only
+        step("cron health (catch-up)", "ff_companion.health", fatal=False)   # read-only; Tuesday catch-up if Monday never sent it
         errors = sum(1 for l in out.splitlines() if l.startswith("ERROR:"))
         if errors:
             fail_if_autofill()
             status(f"WARN waivers: {errors} league(s) failed. Log: {log}", 1)
         fail_if_autofill()
         status("OK waivers", 0)
+    elif mode == "health-plan":
+        out = step("cron health (dry run)", "ff_companion.health", "--no-push", fatal=False)
+        print(out.rstrip())
+        status("OK health-plan (dry run, no notification)", 0)
     elif mode == "recap-plan":
         out = step("matchup recap (dry run)", "ff_companion.recap", "--no-push", fatal=False)
         print(out.rstrip())
@@ -238,6 +244,7 @@ def main():
         if mode == "claims":
             cookie_watch.ok()
             cookie_watch.check()
+            step("cron health", "ff_companion.health", fatal=False)   # read-only; Monday notification, once per week
             if AUTOFILL_ON:
                 # autofill waiver claims: report landed/failed; if one landed, set the lineup (lineup-only guard)
                 if "NEEDS_LINEUP=1" in step("autofill settle", "ff_companion.autofill", "settle", fatal=False):

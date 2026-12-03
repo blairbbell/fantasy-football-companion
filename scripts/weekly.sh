@@ -7,6 +7,7 @@
 #   scripts/weekly.sh sunday-plan  -> preview of the Sunday path (no writes, no notifications)
 #   scripts/weekly.sh claims       -> READ-ONLY waiver claim results (succeeded/failed); silent if nothing new
 #   scripts/weekly.sh claims-plan  -> same, print only (no notification, no state)
+#   scripts/weekly.sh health-plan  -> dry run of the Monday cron health notification (claims sends it on Mondays)
 #   scripts/weekly.sh autofill-plan -> dry run of the optional empty-slot autofill (no writes, no notification)
 #   scripts/weekly.sh lookahead-plan -> dry run of the autofill look-ahead for the upcoming week
 # Example cron (local time):
