@@ -124,6 +124,8 @@ python -m ff_companion.autofill plan --lookahead # preview the upcoming week's l
 python -m tests.test_cookie_watch          # offline test of the cookie expiry / auth-failure notification logic
 python -m tests.test_offseason             # offline test of the offseason gate, calendar season, and per-run fetch cache
 python -m tests.test_post_retry            # offline test of ESPN POST retry (5xx/network only; no double-submit)
+python -m tests.test_ir_slot               # offline test of the IR-slot suggestion (ACTIVE player parked in IR who would start)
+python -m ff_companion.suggest plan        # dry run of the lineup suggestions (never writes, never notifies)
 ```
 
 Weekly automation (any OS):
@@ -137,6 +139,7 @@ python -m ff_companion.weekly sunday-plan    # preview of the Sunday path (no wr
 python -m ff_companion.weekly claims         # READ-ONLY: notify which waiver claims succeeded / failed / are pending (silent if nothing new)
 python -m ff_companion.weekly claims-plan    # same, print only (no notification, nothing remembered)
 python -m ff_companion.weekly autofill-plan  # dry run of the optional empty-slot autofill (no writes, no notification)
+python -m ff_companion.weekly suggest-plan   # dry run of the lineup suggestions (no notification)
 scripts/weekly.sh [plan|waivers|lineups|sunday|sunday-plan|claims|claims-plan]   # Linux/macOS wrapper with a run lock
 ```
 
@@ -240,6 +243,16 @@ acts or fails. Preview any time with `python -m ff_companion.autofill plan [--we
   or `python -m ff_companion.weekly lookahead-plan`.
 - **Audit:** every decision is written to `data/logs/autofill_YYYYMMDD.log`; the last report is `data/reports/autofill_<mode>_latest.json`.
   This is your roster: review the dry run first and keep `protected` up to date.
+
+## Lineup accuracy
+
+Settings live under `"accuracy"` in `config.json` (defaults in `ff_companion/config.py`).
+
+- **IR-slot suggestion** (`ir_suggest`): a player sitting in an IR slot whose ESPN status is playable again and who would
+  start for you (best-lineup gain >= `min_gain`, default 0.5) gets a notification naming him, the starter he would push out
+  (with projections) and, if your roster is full, the lowest-value bench player as a suggested drop. Sent from `waivers`
+  (upcoming week), `lineups` and `sunday`, at most once per player per week (`data/reports/suggest_state.json`).
+  Suggestion only: the tool never moves anyone off IR, adds or drops. Preview: `python -m ff_companion.suggest plan`.
 
 ## How it values players
 

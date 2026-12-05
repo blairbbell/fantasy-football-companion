@@ -17,6 +17,9 @@
   "streaming": {"min_gain": 1.0, "opp_weight": 0.5, "opp_cap": 2.0, "lookback": 6, "alternates": 2},
   "playoff": {"enabled": true},
   "recap": {"enabled": true},
+  "accuracy": {
+    "ir_suggest": {"enabled": true, "min_gain": 0.5}
+  },
   "health": {"enabled": true},
   "claims": {"window_hours": 30},
   "autofill": {

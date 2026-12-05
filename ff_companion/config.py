@@ -44,6 +44,11 @@ DEFAULTS = {
     "playoff": {"enabled": True},
     # matchup recap: last decided matchup per league (score, W/L, top scorer, bench points) after the waivers run
     "recap": {"enabled": True},
+    # Lineup accuracy (README "Lineup accuracy"). Suggestions are notifications only - never roster moves.
+    "accuracy": {
+        # ACTIVE player parked in an IR slot who would start (lineup gain >= min_gain): suggest moving him, plus a drop
+        "ir_suggest": {"enabled": True, "min_gain": 0.5},
+    },
     "cookie_watch": {"warn_days": 21, "repeat_days": 7},  # cookie expiry warning window / re-warn interval
     # Optional notifications (see README "Notifications"). Leave empty to just print/log.
     "notify_command": "",       # command run as: <command> "<title>" "<message>"

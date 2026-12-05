@@ -10,6 +10,7 @@
 #   scripts/weekly.sh health-plan  -> dry run of the Monday cron health notification (claims sends it on Mondays)
 #   scripts/weekly.sh autofill-plan -> dry run of the optional empty-slot autofill (no writes, no notification)
 #   scripts/weekly.sh lookahead-plan -> dry run of the autofill look-ahead for the upcoming week
+#   scripts/weekly.sh suggest-plan -> dry run of the lineup suggestions (IR-slot player who would start)
 # Example cron (local time):
 #   0 8 * * 2  /path/to/fantasy-football-companion/scripts/weekly.sh waivers
 #   0 8 * * 4  /path/to/fantasy-football-companion/scripts/weekly.sh lineups
