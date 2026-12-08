@@ -303,6 +303,98 @@ def eff_proj(p, week, sched):
     if p["inj"] == "DOUBTFUL": v *= float(CFG.get("doubtful_factor", 0.5))
     return max(v, 0.0)
 
+def acc_cfg():
+    """Lineup-accuracy settings (config.json "accuracy", merged over the defaults in config.py)."""
+    return CFG.get("accuracy") or {}
+
+# ---- Sleeper public projections (free, no login; ESPN cookies are never sent there) ----------------------------
+_SUFFIX = {"jr", "sr", "ii", "iii", "iv", "v"}
+TEAM_ALIAS = {"WSH": "WAS", "JAC": "JAX", "LA": "LAR", "OAK": "LV", "SD": "LAC"}
+
+def norm_name(n):
+    n = (n or "").lower().replace(".", "").replace("'", "").replace("\u2019", "").replace("-", " ")
+    return " ".join(w for w in n.split() if w not in _SUFFIX)
+
+def norm_team(t):
+    t = (t or "").upper()
+    return TEAM_ALIAS.get(t, t)
+
+def sleeper_rows(payload, key="pts_half_ppr"):
+    """Sleeper projection list -> compact rows [name, pos, team, pts] (DEF rows use name '' and pos 'D/ST')."""
+    rows = []
+    for it in payload or []:
+        try:
+            pts = (it.get("stats") or {}).get(key)
+            if pts is None: continue
+            pl = it.get("player") or {}
+            pos = pl.get("position") or ""
+            team = norm_team(it.get("team") or pl.get("team"))
+            if pos == "DEF":
+                rows.append(["", "D/ST", team or norm_team(it.get("player_id")), float(pts)])
+            elif pos in ("QB", "RB", "WR", "TE"):
+                rows.append([norm_name(f"{pl.get('first_name', '')} {pl.get('last_name', '')}"), pos, team, float(pts)])
+        except Exception:
+            continue
+    return rows
+
+def sleeper_index(rows):
+    return {(r[0], r[1], r[2]): r[3] for r in rows or []}
+
+def fetch_sleeper(week, acc=None, http_get=None):
+    """Sleeper weekly projections as an index {(name, pos, team): pts}, fetched at most once per run (per-run cache).
+    Returns None when disabled or on any failure (callers fall back to ESPN only; never fatal)."""
+    sc = (acc if acc is not None else acc_cfg()).get("sleeper") or {}
+    if not sc.get("enabled") or float(sc.get("weight") or 0) <= 0: return None
+    key = f"sleeper:{SEASON}:{week}"
+    cached = _cache_get(key)
+    if cached is not None:
+        return None if cached == "FAILED" else sleeper_index(cached)
+    try:
+        url = sc["url"].format(season=SEASON, week=week)
+        r = (http_get or requests.get)(url, timeout=float(sc.get("timeout") or 20),
+                                      headers={"User-Agent": "fantasy-football-companion", "Accept": "application/json"})
+        r.raise_for_status()
+        rows = sleeper_rows(r.json(), sc.get("scoring_key") or "pts_half_ppr")
+        if not rows: raise ValueError("no projections")
+    except Exception as e:
+        print(f"WARNING: Sleeper projections unavailable ({type(e).__name__}); using ESPN only", file=sys.stderr)
+        _cache_put(key, "FAILED")
+        return None
+    _cache_put(key, rows)
+    return sleeper_index(rows)
+
+def sleeper_lookup(idx, p, sched):
+    """Sleeper points for an ESPN player row, matched on name + team + position; None when there is no match."""
+    if not idx: return None
+    team = norm_team((sched.get(p.get("pro"), {}) or {}).get("abbrev"))
+    if p.get("pos") == "D/ST": return idx.get(("", "D/ST", team))
+    return idx.get((norm_name(p.get("name")), p.get("pos"), team))
+
+def inj_factor(p, acc):
+    return float(CFG.get("doubtful_factor", 0.5)) if p["inj"] == "DOUBTFUL" else 1.0
+
+def lineup_proj(p, week, sched, acc=None, sleeper=None, detail=None):
+    """Projection used for START/SIT decisions: 0 on bye / no game / OUT-IR-SUSP-INACTIVE; otherwise ESPN blended with
+    Sleeper (weight accuracy.sleeper.weight; ESPN alone when Sleeper has no match), then the injury factor.
+    `detail` (dict) receives espn / sleeper / blend / factor for logging. eff_proj (ESPN only) is still used for waivers."""
+    acc = acc if acc is not None else acc_cfg()
+    d = detail if detail is not None else {}
+    d.update({"espn": 0.0, "sleeper": None, "blend": 0.0, "factor": 1.0})
+    if not sched.get(p["pro"], {}).get("games", {}).get(week): return 0.0
+    if p["inj"] in NO_START: return 0.0
+    espn = proj_week(p["raw"], week) or 0.0
+    d["espn"] = espn
+    v = espn
+    sl = sleeper_lookup(sleeper, p, sched) if sleeper else None
+    if sl is not None:
+        d["sleeper"] = sl
+        wt = min(1.0, max(0.0, float((acc.get("sleeper") or {}).get("weight") or 0)))
+        if espn > 0 and sl > 0: v = (1 - wt) * espn + wt * sl
+    d["blend"] = v
+    f = inj_factor(p, acc)
+    d["factor"] = f
+    return max(v * f, 0.0)
+
 def is_locked(p, week, sched, now_ms=None):
     now_ms = now_ms or time.time() * 1000
     if p.get("lineupLocked"): return True

@@ -30,3 +30,9 @@ class Checker:
     def close(self):
         print(f"{self.name}:", "ALL PASS" if self.fails == 0 else f"{self.fails} FAILED")
         raise SystemExit(1 if self.fails else 0)
+
+def acc_with(overrides=None):
+    """Accuracy settings = config defaults with `overrides` merged on top (deep copy; CFG is not modified)."""
+    import copy
+    from ff_companion.config import _merge
+    return _merge(copy.deepcopy(fc.acc_cfg()), copy.deepcopy(overrides or {}))

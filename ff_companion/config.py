@@ -46,6 +46,12 @@ DEFAULTS = {
     "recap": {"enabled": True},
     # Lineup accuracy (README "Lineup accuracy"). Suggestions are notifications only - never roster moves.
     "accuracy": {
+        # Free public Sleeper projections blended into START/SIT decisions: (1-weight)*ESPN + weight*Sleeper.
+        # Matched on name + team + position; ESPN alone when unmatched or Sleeper is unreachable (never fatal).
+        # scoring_key: pts_half_ppr | pts_ppr | pts_std - pick the one closest to your league's scoring.
+        "sleeper": {"enabled": True, "weight": 0.5, "timeout": 20, "scoring_key": "pts_half_ppr",
+                    "url": "https://api.sleeper.app/projections/nfl/{season}/{week}?season_type=regular"
+                           "&position[]=QB&position[]=RB&position[]=WR&position[]=TE&position[]=DEF"},
         # ACTIVE player parked in an IR slot who would start (lineup gain >= min_gain): suggest moving him, plus a drop
         "ir_suggest": {"enabled": True, "min_gain": 0.5},
     },

@@ -13,7 +13,7 @@ import json, sys, time
 from datetime import datetime
 from .config import CFG
 from .espn_common import (LOGDIR, REPORTS, SLOTNAME, BENCH, IR, NO_START, session, league, load_leagues, team_roster,
-                          pro_schedule, week_started, eff_proj, is_locked, optimize, notify, now_str, log_to, ensure_dirs)
+                          pro_schedule, week_started, lineup_proj, fetch_sleeper, is_locked, optimize, notify, now_str, log_to, ensure_dirs)
 from .autofill import get_cfg, protected_for, upcoming_week, roster_full, drop_candidates, enrich
 
 STATE = REPORTS / "suggest_state.json"
@@ -65,10 +65,10 @@ def drop_text(drops):
     return f"roster is full: suggested drop {nm(d['p'])} ({d['why']})"
 
 def player_proj(p, week, sched, ctx):
-    return eff_proj(p, week, sched)
+    return lineup_proj(p, week, sched, acc(), ctx.get("sleeper"))   # same START/SIT projection as set_lineups
 
 def week_context(week):
-    return {}
+    return {"sleeper": fetch_sleeper(week, acc())}
 
 # ---------------------------------------------------------------- main ------------------------------------------
 def team_suggestions(s, L, week, final, sched, ctx, afc, now_ms):

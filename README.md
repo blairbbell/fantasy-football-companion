@@ -125,6 +125,7 @@ python -m tests.test_cookie_watch          # offline test of the cookie expiry /
 python -m tests.test_offseason             # offline test of the offseason gate, calendar season, and per-run fetch cache
 python -m tests.test_post_retry            # offline test of ESPN POST retry (5xx/network only; no double-submit)
 python -m tests.test_ir_slot               # offline test of the IR-slot suggestion (ACTIVE player parked in IR who would start)
+python -m tests.test_sleeper               # offline test of the Sleeper projection blend (matching, fallback, cache)
 python -m ff_companion.suggest plan        # dry run of the lineup suggestions (never writes, never notifies)
 ```
 
@@ -248,6 +249,11 @@ acts or fails. Preview any time with `python -m ff_companion.autofill plan [--we
 
 Settings live under `"accuracy"` in `config.json` (defaults in `ff_companion/config.py`).
 
+- **Projection blend** (`sleeper`): START/SIT decisions use `(1 - weight) * ESPN + weight * Sleeper` (default weight 0.5),
+  from Sleeper's free public projections (no account, no cookies sent). Players are matched on name + NFL team +
+  position (D/ST by team); unmatched players, or every player when Sleeper is unreachable, use ESPN alone and the run
+  continues. Fetched once per run. Set `scoring_key` to `pts_ppr`, `pts_half_ppr` or `pts_std` to match your league;
+  `"enabled": false` turns it off. Waiver values stay ESPN-only. The lineup log shows `(espn x | sleeper y | blend z)`.
 - **IR-slot suggestion** (`ir_suggest`): a player sitting in an IR slot whose ESPN status is playable again and who would
   start for you (best-lineup gain >= `min_gain`, default 0.5) gets a notification naming him, the starter he would push out
   (with projections) and, if your roster is full, the lowest-value bench player as a suggested drop. Sent from `waivers`
@@ -256,7 +262,7 @@ Settings live under `"accuracy"` in `config.json` (defaults in `ff_companion/con
 
 ## How it values players
 
-- **Lineups:** ESPN's weekly projection in your league's scoring. Zero for byes, no game, OUT / IR / SUSPENSION / INACTIVE;
+- **Lineups:** ESPN's weekly projection in your league's scoring, blended with Sleeper (see Lineup accuracy). Zero for byes, no game, OUT / IR / SUSPENSION / INACTIVE;
   DOUBTFUL scaled by `doubtful_factor`. Players already in an IR slot are never touched.
 - **Waivers:** rest-of-season points per game (ESPN projection blended with actual), times remaining games,
   discounted for injuries, plus the change in next week's best lineup. A swap is suggested only if it clearly

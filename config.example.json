@@ -18,6 +18,7 @@
   "playoff": {"enabled": true},
   "recap": {"enabled": true},
   "accuracy": {
+    "sleeper": {"enabled": true, "weight": 0.5, "scoring_key": "pts_half_ppr"},
     "ir_suggest": {"enabled": true, "min_gain": 0.5}
   },
   "health": {"enabled": true},
